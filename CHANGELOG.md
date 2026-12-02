@@ -9,6 +9,17 @@ ClearCore is a first-party, cross-platform realtime AI noise-suppression virtual
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] - 2026-12-02
+
+### Added
+- **Voice protection in isolation mode (pDFNet3 Pro v7, H8 `neardet`)**, on by default: while the matching detector holds the target (p_target >= 0.35, 500 ms) the ZERO stage is vetoed; while a near voice cue is also on, the gate C does not cut and each bin keeps at least -6 dB of the unmasked input. Audible cuts in the user's speech drop from 7.7 to 0.65 per minute (enrollment as in the app); silence stays >= 32 dB; criteria C1/C6 improve. `CLEARCORE_V7_VOICE_HOLD=0` turns it off.
+
+### Changed
+- Trade-off of the protection: another voice is attenuated ~4.5 dB instead of 11-12 dB, and C8 (interferer-only segments attenuated >= 15 dB) drops from 60% to 37%.
+- CPU of the isolation mode (release, 1 thread): tract 73 -> 102 ms/s, ONNX Runtime 42 -> 56 ms/s; worst hop unchanged.
+- v7 parity vectors regenerated with VCTK 0.92 / LibriSpeech dev-clean speakers (CC BY 4.0, attribution in `crates/model/tests/fixtures/pdfnet3_v7/NOTICE.md`) instead of Common Voice.
+- Isolation model unchanged: pDFNet3 Pro v7 (A2-300k), same archive and SHA-256 as 0.1.0-beta.2.
+
 ## [0.1.0-beta.2] - 2026-11-15
 
 ### Fixed
@@ -60,5 +71,6 @@ First beta release.
 - Requires an x86-64 CPU with AVX2 for the isolation model; on ARM64 builds it reports `MODEL_LOAD_FAILED` (known limitation of this beta).
 - Licensing: PolyForm Noncommercial License 1.0.0 (source code) and CC BY-NC 4.0 (models and documentation).
 
+[0.1.0-beta.3]: https://github.com/joaorura/clearcore/releases/tag/v0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/joaorura/clearcore/releases/tag/v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/joaorura/clearcore/releases/tag/v0.1.0-beta.1

@@ -1,7 +1,7 @@
-%global tag_version v0.1.0-beta.2
+%global tag_version v0.1.0-beta.3
 
 Name:           clearcore
-Version:        0.1.0_beta.2
+Version:        0.1.0_beta.3
 Release:        1%{?dist}
 Summary:        Realtime AI Noise Suppression Virtual Microphone (DeepFilterNet3)
 License:        PolyForm Noncommercial 1.0.0
@@ -107,6 +107,15 @@ gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
 %changelog
+* Wed Dec 02 2026 João Rura <joaorura@users.noreply.github.com> - 0.1.0_beta.3-1
+- Beta 3: voice protection in isolation mode (pDFNet3 Pro v7, H8 neardet, on by default):
+  while the detector recognises your voice, the silence gate does not cut and every band
+  keeps at least -6 dB of the input. Audible cuts in your speech drop from 7.7 to 0.65 per
+  minute; silence stays at 32 dB or more of attenuation.
+- Trade-off: another voice is attenuated only ~4.5 dB instead of 11-12 dB.
+- CPU of the isolation mode: tract 73 -> 102 ms/s, ONNX Runtime 42 -> 56 ms/s.
+- CLEARCORE_V7_VOICE_HOLD=0 turns the protection off (diagnostics).
+- Isolation model unchanged: pDFNet3 Pro v7, same as beta 2.
 * Sun Nov 15 2026 João Rura <joaorura@users.noreply.github.com> - 0.1.0_beta.2-1
 - Beta 2: the virtual microphone resets the model state when it resumes from the idle
   pause, so audio from before the pause is no longer replayed.
