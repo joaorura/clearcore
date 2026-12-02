@@ -1,18 +1,21 @@
 {
-  "target_spk": "cv27-pt:2b787a64144974baeaee01fd6ba589745a3306eb4bcd4cdac1f94270109cc8db55ba244e108b06edc46b5e66c5c2b144a3ae58e53c801a34bac788aea7b7f259",
-  "recipe": "matrix|n0|sirna|lv-45|silent|overlap#000",
+  "target_spk": "vctk-0.92:p299",
+  "recipe": "matrix|n0|sirna|lv-45|silent|overlap#001",
   "snr_db": 0.0,
   "target_absent": false,
+  "corpora": [
+    "vctk-0.92"
+  ],
   "nogate": {
     "frames": 500,
-    "max_abs_lsnr_db": 1.8596649169921875e-05,
-    "max_abs_m": 1.7583370208740234e-06,
-    "max_abs_coefs": 1.7287043192482088e-06,
-    "max_abs_q": 4.172325134277344e-07,
+    "max_abs_lsnr_db": 1.811981201171875e-05,
+    "max_abs_m": 1.4603137969970703e-06,
+    "max_abs_coefs": 5.334616162144812e-06,
+    "max_abs_q": 3.5762786865234375e-07,
     "max_abs_gate": 0.0,
     "stage_mismatch_frames": 0,
-    "audio_snr_db": 127.79706591877486,
-    "audio_max_abs": 1.3271346688270569e-08,
+    "audio_snr_db": 128.8452702615933,
+    "audio_max_abs": 1.6298145055770874e-08,
     "files": {
       "frames": 500,
       "lsnr_nogate": {
@@ -33,14 +36,14 @@
   },
   "gateC": {
     "frames": 500,
-    "max_abs_lsnr_db": 1.8596649169921875e-05,
-    "max_abs_m": 1.7583370208740234e-06,
-    "max_abs_coefs": 1.7287043192482088e-06,
-    "max_abs_q": 4.172325134277344e-07,
+    "max_abs_lsnr_db": 1.811981201171875e-05,
+    "max_abs_m": 1.4603137969970703e-06,
+    "max_abs_coefs": 5.334616162144812e-06,
+    "max_abs_q": 3.5762786865234375e-07,
     "max_abs_gate": 0.0,
     "stage_mismatch_frames": 0,
-    "audio_snr_db": 127.79706591877486,
-    "audio_max_abs": 1.3271346688270569e-08,
+    "audio_snr_db": 128.84834266402362,
+    "audio_max_abs": 1.6298145055770874e-08,
     "files": {
       "frames": 500,
       "lsnr_gateC": {

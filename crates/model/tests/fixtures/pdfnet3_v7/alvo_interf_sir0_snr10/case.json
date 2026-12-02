@@ -1,18 +1,22 @@
 {
-  "target_spk": "cv27-pt:9245aaf57befadc7d5f135ea532706e93dacd7db51783ebaff49ab977c6c1ead9fdbb2b7332e1ce4a76f518605a032212d8dfa9fe118ddf2f0254c312ba3cd6f",
-  "recipe": "matrix|n1|sir+0|lv-45|silent|overlap#006",
+  "target_spk": "librispeech-dev-clean:422",
+  "recipe": "matrix|n1|sir+0|lv-45|silent|overlap#003",
   "snr_db": 10.0,
   "target_absent": false,
+  "corpora": [
+    "librispeech-dev-clean",
+    "vctk-0.92"
+  ],
   "nogate": {
     "frames": 500,
-    "max_abs_lsnr_db": 1.9788742065429688e-05,
-    "max_abs_m": 2.0563602447509766e-06,
-    "max_abs_coefs": 3.0994724511401728e-06,
+    "max_abs_lsnr_db": 2.0503997802734375e-05,
+    "max_abs_m": 2.652406692504883e-06,
+    "max_abs_coefs": 5.0368621486995835e-06,
     "max_abs_q": 5.364418029785156e-07,
     "max_abs_gate": 0.0,
     "stage_mismatch_frames": 0,
-    "audio_snr_db": 126.29565609519732,
-    "audio_max_abs": 2.7008354663848877e-08,
+    "audio_snr_db": 123.88593554169013,
+    "audio_max_abs": 6.984919309616089e-08,
     "files": {
       "frames": 500,
       "lsnr_nogate": {
@@ -33,14 +37,14 @@
   },
   "gateC": {
     "frames": 500,
-    "max_abs_lsnr_db": 1.9788742065429688e-05,
-    "max_abs_m": 2.0563602447509766e-06,
-    "max_abs_coefs": 3.0994724511401728e-06,
+    "max_abs_lsnr_db": 2.0503997802734375e-05,
+    "max_abs_m": 2.652406692504883e-06,
+    "max_abs_coefs": 5.0368621486995835e-06,
     "max_abs_q": 5.364418029785156e-07,
     "max_abs_gate": 0.0,
     "stage_mismatch_frames": 0,
-    "audio_snr_db": 126.29576541175283,
-    "audio_max_abs": 2.7008354663848877e-08,
+    "audio_snr_db": 123.88593554169013,
+    "audio_max_abs": 6.984919309616089e-08,
     "files": {
       "frames": 500,
       "lsnr_gateC": {
