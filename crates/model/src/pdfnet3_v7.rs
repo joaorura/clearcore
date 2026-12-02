@@ -15,6 +15,10 @@
 //!   `resampler-48k-16k-v1.coeffs.f32`, NOT [`crate::resample`]) and a causal recurrence;
 //! - stage ZERO when `lsnr < -10` (the decoders do not run, their state does not advance), else
 //!   ERB mask + deep filter; the gate C multiplies the output spectrum;
+//! - voice protection `neardet` ([`VoiceHold`], on by default, `CLEARCORE_V7_VOICE_HOLD=0` turns it
+//!   off in [`V7IsolationBackend`]): while the detector holds the target the stage ZERO is vetoed,
+//!   and while it also hears a near (loud) voice the gate C does not cut and every bin keeps at
+//!   least -6 dB of the input;
 //! - digital silence (RMS < 1e-7) is not analysed: zeros out, nothing advances;
 //! - [`V7Stream::flush`] emits the last 21 frames at the end of a stream (offline use).
 //!
@@ -413,6 +417,141 @@ impl GateC {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Voice protection `neardet` (pro-v7 H8, inference only)
+// ---------------------------------------------------------------------------------------------
+
+/// Environment variable that turns the voice protection off in [`V7IsolationBackend`]
+/// (`0`, `off`, `false` or `no`; diagnostics only).
+pub const ENV_V7_VOICE_HOLD: &str = "CLEARCORE_V7_VOICE_HOLD";
+
+/// What [`VoiceHold::step`] decided for one output frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VoiceHoldDecision {
+    /// The detector holds the target (500 ms after the last trigger): the stage ZERO is vetoed.
+    pub held: bool,
+    /// Held and the level cue (a near voice, 100 ms of retention) is on: no gate C cut and the
+    /// per-bin floor of [`VoiceHold::FLOOR_DB`] over the input.
+    pub protect: bool,
+}
+
+/// Voice protection `neardet` of the training eval (`CC_VOICE_HOLD=500:-6:0.35:in:6:neardet`,
+/// reference `tse_eval.voice_hold` + `runtime_path.GainFloor`), causal and O(1) per frame.
+///
+/// - trigger: `p_target >= 0.35`; the level peak learns only from triggered frames
+///   (`max(peak, L)`) and decays 2 dB/s (0.02 dB per frame);
+/// - near cue: speech (`p_target + p_other >= 0.5`) with the hop level `L` at most 6 dB below the
+///   peak; it also triggers;
+/// - held = trigger or less than 50 frames (500 ms) since the last one; cue = near or less than
+///   10 frames (100 ms) since the last one; protect = held and cue.
+///
+/// `L = 10 log10(mean(x^2) + 1e-12)` of the input hop of the output frame. Decisions are taken in
+/// `f64`, as the reference.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VoiceHold {
+    peak: Option<f64>,
+    hold: u32,
+    cue: u32,
+}
+
+impl VoiceHold {
+    /// `p_target` threshold of the trigger.
+    pub const TAU: f64 = 0.35;
+    /// Retention of the trigger (frames, 500 ms).
+    pub const HOLD_FRAMES: u32 = 50;
+    /// Retention of the near cue (frames, 100 ms).
+    pub const CUE_FRAMES: u32 = 10;
+    /// Near cue: level at most this many dB below the peak.
+    pub const LEVEL_DB: f64 = 6.0;
+    /// Peak decay per frame (2 dB/s).
+    pub const PEAK_DECAY_DB: f64 = 0.02;
+    /// Speech threshold of `p_target + p_other`.
+    pub const SPEECH_Q: f64 = 0.5;
+    /// Floor of the protected frames, dB over the input.
+    pub const FLOOR_DB: f64 = -6.0;
+
+    /// Linear floor (`10^(-6/20)` rounded to `f32`, as the reference stores it).
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn floor() -> f32 {
+        10f64.powf(Self::FLOOR_DB / 20.0) as f32
+    }
+
+    /// Level (dB) of one hop, as the reference: `10 log10(mean(x^2) + 1e-12)`.
+    #[must_use]
+    pub fn level_db(hop: &[f32]) -> f64 {
+        if hop.is_empty() {
+            return -120.0;
+        }
+        let energy: f64 = hop.iter().map(|s| f64::from(*s) * f64::from(*s)).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let mean = energy / hop.len() as f64;
+        10.0 * (mean + 1e-12).log10()
+    }
+
+    /// One output frame: detector probabilities of the target and of the other voices, and the
+    /// level of the frame's input hop.
+    pub fn step(&mut self, p_target: f32, p_other: f32, level_db: f64) -> VoiceHoldDecision {
+        let p_target = f64::from(p_target);
+        let q = p_target + f64::from(p_other);
+        if let Some(peak) = &mut self.peak {
+            *peak -= Self::PEAK_DECAY_DB;
+        }
+        let mut trig = p_target >= Self::TAU;
+        if trig {
+            self.peak = Some(self.peak.map_or(level_db, |p| p.max(level_db)));
+        }
+        let near = self
+            .peak
+            .is_some_and(|peak| q >= Self::SPEECH_Q && level_db >= peak - Self::LEVEL_DB);
+        trig |= near;
+        self.hold = if trig {
+            Self::HOLD_FRAMES
+        } else {
+            self.hold.saturating_sub(1)
+        };
+        self.cue = if near {
+            Self::CUE_FRAMES
+        } else {
+            self.cue.saturating_sub(1)
+        };
+        let held = trig || self.hold > 0;
+        let cue = near || self.cue > 0;
+        VoiceHoldDecision {
+            held,
+            protect: held && cue,
+        }
+    }
+}
+
+/// Whether the environment leaves the voice protection on (anything but `0/off/false/no`).
+#[must_use]
+pub fn voice_hold_from_env() -> bool {
+    voice_hold_setting(std::env::var(ENV_V7_VOICE_HOLD).ok().as_deref())
+}
+
+/// [`voice_hold_from_env`] for a given value of the variable (`None` = unset = on).
+#[must_use]
+pub fn voice_hold_setting(value: Option<&str>) -> bool {
+    value.is_none_or(|v| {
+        !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
+/// Local SNR that selects the stage: the ZERO stage (`lsnr < -10`) is vetoed to ERB + deep
+/// filter (`0 dB`) while the target is held.
+#[must_use]
+pub fn stage_lsnr(lsnr: f32, held: bool) -> f32 {
+    if held && lsnr < ZERO_BELOW_LSNR_DB {
+        0.0
+    } else {
+        lsnr
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Stream (§4)
 // ---------------------------------------------------------------------------------------------
 
@@ -463,10 +602,15 @@ type EncOut = [Vec<f32>; 6];
 /// Diagnostics of one output frame (tests and the status).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct V7FrameTrace {
+    /// Local SNR of the model (before the voice-protection veto).
     pub lsnr: f32,
     pub q: f32,
+    /// Output gain: gate C, or 1 on a protected frame.
     pub gain: f32,
+    /// Stage ZERO applied (after the veto).
     pub zero_stage: bool,
+    /// Voice protection decision of the frame (all false with the protection off).
+    pub hold: VoiceHoldDecision,
 }
 
 /// The v7 streaming runtime: 480-sample hops in, 480-sample hops out, 240 ms behind.
@@ -478,6 +622,10 @@ pub struct V7Stream<S> {
     enc_fifo: VecDeque<EncOut>,
     spare: Vec<EncOut>,
     spec_fifo: VecDeque<Vec<Complex32>>,
+    /// Level (dB) of the input hop of each frame in `spec_fifo`.
+    level_fifo: VecDeque<f64>,
+    voice_hold: VoiceHold,
+    voice_hold_enabled: bool,
     probs: [f32; 3],
     o: Vec<f32>,
     gate: GateC,
@@ -551,6 +699,9 @@ impl<S: GraphSession> V7Stream<S> {
             enc_fifo: VecDeque::with_capacity(POST_DELAY + 1),
             spare: Vec::with_capacity(POST_DELAY + 1),
             spec_fifo: VecDeque::with_capacity(POST_DELAY + 1),
+            level_fifo: VecDeque::with_capacity(POST_DELAY + 1),
+            voice_hold: VoiceHold::default(),
+            voice_hold_enabled: true,
             probs: [0.0; 3],
             o: vec![0.0; o_len],
             gate: GateC::default(),
@@ -590,6 +741,17 @@ impl<S: GraphSession> V7Stream<S> {
     /// Turns the gate C on (default) or off (`g ≡ 1`).
     pub const fn set_gate(&mut self, enabled: bool) {
         self.gate_enabled = enabled;
+    }
+
+    /// Turns the voice protection `neardet` on (default) or off (see [`VoiceHold`]).
+    pub const fn set_voice_hold(&mut self, enabled: bool) {
+        self.voice_hold_enabled = enabled;
+    }
+
+    /// Whether the voice protection is on.
+    #[must_use]
+    pub const fn voice_hold_enabled(&self) -> bool {
+        self.voice_hold_enabled
     }
 
     /// Per-bin EQ factors applied before the iSTFT (the profile's microphone EQ), or `None`.
@@ -636,6 +798,8 @@ impl<S: GraphSession> V7Stream<S> {
             self.spare.push(entry);
         }
         self.spec_fifo.clear();
+        self.level_fifo.clear();
+        self.voice_hold = VoiceHold::default();
         self.probs = [0.0; 3];
         self.o.fill(0.0);
         self.gate = GateC::default();
@@ -663,7 +827,13 @@ impl<S: GraphSession> V7Stream<S> {
         feat_spec[..DEFAULT_NB_DF].copy_from_slice(&features.feat_spec[0]);
         feat_spec[DEFAULT_NB_DF..].copy_from_slice(&features.feat_spec[1]);
         self.level.push(input);
-        self.step(&features.feat_erb, &feat_spec, features.spec_noisy, true)
+        self.step(
+            &features.feat_erb,
+            &feat_spec,
+            features.spec_noisy,
+            VoiceHold::level_db(input),
+            true,
+        )
     }
 
     /// End of stream: 21 more iterations with zero features to emit the last 21 analysed
@@ -677,6 +847,7 @@ impl<S: GraphSession> V7Stream<S> {
                     &[0.0; DEFAULT_NB_ERB],
                     &[0.0; 2 * DEFAULT_NB_DF],
                     vec![Complex32::default(); N_FREQS],
+                    -120.0,
                     index == 0,
                 )?;
                 if self.analysed > POST_DELAY {
@@ -694,6 +865,7 @@ impl<S: GraphSession> V7Stream<S> {
         feat_erb: &[f32],
         feat_spec: &[f32],
         spec: Vec<Complex32>,
+        level_db: f64,
         run_detector: bool,
     ) -> Result<AudioFrame, InferenceError> {
         let ports = self.ports;
@@ -714,6 +886,7 @@ impl<S: GraphSession> V7Stream<S> {
         }
         self.enc_fifo.push_back(slot);
         self.spec_fifo.push_back(spec);
+        self.level_fifo.push_back(level_db);
         // 2. detector on t-1.
         if t >= DETECTOR_DELAY && run_detector {
             let level = self.level.next();
@@ -742,6 +915,10 @@ impl<S: GraphSession> V7Stream<S> {
             .spec_fifo
             .pop_front()
             .ok_or_else(|| execution("v7 spectrum FIFO is empty"))?;
+        let frame_level = self
+            .level_fifo
+            .pop_front()
+            .ok_or_else(|| execution("v7 level FIFO is empty"))?;
         let entry = &self.enc_fifo[0];
         let post = &mut self.graphs.enc_post;
         post.set(ports.post_x, &entry[0])?;
@@ -752,15 +929,26 @@ impl<S: GraphSession> V7Stream<S> {
             .first()
             .ok_or_else(|| execution("enc_post returned no lsnr"))?;
         let q = self.probs[1] + self.probs[2];
-        let gain = if self.gate_enabled {
+        let hold = if self.voice_hold_enabled {
+            self.voice_hold
+                .step(self.probs[1], self.probs[2], frame_level)
+        } else {
+            VoiceHoldDecision::default()
+        };
+        let mut gain = if self.gate_enabled {
             self.gate.step(q, lsnr)
         } else {
             1.0
         };
-        let zero_stage = lsnr < ZERO_BELOW_LSNR_DB;
+        if hold.protect {
+            gain = gain.max(1.0);
+        }
+        // Veto of the ZERO stage while the target is held: the model's own mask decides.
+        let stage_lsnr = stage_lsnr(lsnr, hold.held);
+        let zero_stage = stage_lsnr < ZERO_BELOW_LSNR_DB;
         let prediction = if zero_stage {
             ModelFrameOutput {
-                lsnr,
+                lsnr: stage_lsnr,
                 erb_gains: None,
                 df_coefs: None,
             }
@@ -795,7 +983,7 @@ impl<S: GraphSession> V7Stream<S> {
                 })
                 .collect();
             ModelFrameOutput {
-                lsnr,
+                lsnr: stage_lsnr,
                 erb_gains: Some(erb_gains),
                 df_coefs: Some(df_coefs),
             }
@@ -806,10 +994,21 @@ impl<S: GraphSession> V7Stream<S> {
                 q,
                 gain,
                 zero_stage,
+                hold,
             });
         }
-        self.pipeline
-            .synthesize_delayed(&spec_out, &prediction, StagePolicy::ZeroOrFull, gain)
+        let floor = if hold.protect {
+            VoiceHold::floor()
+        } else {
+            0.0
+        };
+        self.pipeline.synthesize_delayed_with_floor(
+            &spec_out,
+            &prediction,
+            StagePolicy::ZeroOrFull,
+            gain,
+            floor,
+        )
     }
 }
 
@@ -1083,6 +1282,8 @@ impl V7IsolationBackend {
         v7: V7Stream<Box<dyn GraphSession>>,
         descriptor: crate::BackendDescriptor,
     ) -> Self {
+        let mut v7 = v7;
+        v7.set_voice_hold(voice_hold_from_env());
         Self {
             base,
             v7,
@@ -1231,5 +1432,81 @@ mod tests {
         }
         assert!((last - 10f32.powf(-25.0 / 20.0)).abs() < 1e-4);
         assert_eq!(gate.step(0.0, 0.0), 1.0);
+    }
+
+    fn hold_steps(hold: &mut VoiceHold, frames: &[(f32, f32, f64)]) -> Vec<VoiceHoldDecision> {
+        frames.iter().map(|&(p, o, l)| hold.step(p, o, l)).collect()
+    }
+
+    #[test]
+    fn voice_hold_retains_500_ms_after_the_last_trigger() {
+        let mut hold = VoiceHold::default();
+        // One trigger (q < 0.5: no near cue): held 50 frames (500 ms) counting the trigger.
+        let mut frames = vec![(0.4, 0.0, -20.0)];
+        frames.extend(std::iter::repeat_n((0.1, 0.0, -80.0), 60));
+        let d = hold_steps(&mut hold, &frames);
+        assert!(d[..50].iter().all(|d| d.held));
+        assert!(d[50..].iter().all(|d| !d.held));
+        assert!(d.iter().all(|d| !d.protect), "q < 0.5: never near");
+        // A new trigger reloads the counter.
+        assert!(hold.step(0.36, 0.0, -80.0).held);
+        // 0.35_f32 is 0.34999999 in f64: below the reference's threshold, as in numpy.
+        assert!(!VoiceHold::default().step(0.35, 0.0, -80.0).held);
+    }
+
+    #[test]
+    fn voice_hold_near_cue_follows_the_decaying_peak() {
+        let mut hold = VoiceHold::default();
+        assert!(
+            hold.step(0.9, 0.0, -20.0).protect,
+            "trigger at the peak is near"
+        );
+        // 100 frames later the peak is -22 dB: the cue needs L >= -28 dB and speech.
+        for _ in 0..99 {
+            hold.step(0.0, 0.0, -90.0);
+        }
+        let mut above = hold;
+        let d = above.step(0.1, 0.45, -27.99);
+        assert!(d.held && d.protect, "near: {d:?}");
+        let mut below = hold;
+        let d = below.step(0.1, 0.45, -28.01);
+        assert!(!d.held && !d.protect, "far: {d:?}");
+        let mut silent = hold;
+        let d = silent.step(0.1, 0.3, -20.0);
+        assert!(!d.protect, "no speech, no cue: {d:?}");
+    }
+
+    #[test]
+    fn voice_hold_cue_lasts_100_ms_and_needs_a_peak() {
+        let mut fresh = VoiceHold::default();
+        assert_eq!(
+            fresh.step(0.2, 0.8, 0.0),
+            VoiceHoldDecision::default(),
+            "no peak yet"
+        );
+        let mut hold = VoiceHold::default();
+        hold.step(0.9, 0.0, -20.0);
+        let d = hold_steps(&mut hold, &[(0.0, 0.0, -90.0); 12]);
+        assert!(d[..9].iter().all(|d| d.protect), "{d:?}");
+        assert!(d[9..].iter().all(|d| d.held && !d.protect), "{d:?}");
+    }
+
+    #[test]
+    fn veto_turns_zero_into_full_only_while_held() {
+        assert_eq!(stage_lsnr(-15.0, true), 0.0);
+        assert_eq!(stage_lsnr(-15.0, false), -15.0);
+        assert_eq!(stage_lsnr(-10.0, true), -10.0);
+        assert_eq!(stage_lsnr(5.0, true), 5.0);
+    }
+
+    #[test]
+    fn voice_hold_setting_parses_the_switch() {
+        assert!(voice_hold_setting(None));
+        assert!(voice_hold_setting(Some("1")));
+        for off in ["0", "off", "FALSE", " no "] {
+            assert!(!voice_hold_setting(Some(off)), "{off}");
+        }
+        assert!((VoiceHold::floor() - 0.501_187_2).abs() < 1e-6);
+        assert!((VoiceHold::level_db(&[0.1; 480]) + 20.0).abs() < 1e-5);
     }
 }

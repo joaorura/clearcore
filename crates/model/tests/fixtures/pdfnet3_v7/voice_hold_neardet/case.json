@@ -1,0 +1,153 @@
+{
+  "target_spk": "librispeech-dev-clean:422",
+  "interferer_spk": "vctk-0.92:p280",
+  "corpora": [
+    "librispeech-dev-clean",
+    "vctk-0.92"
+  ],
+  "recipe": "matrix|n1|sir+0|lv-45|silent|overlap#003",
+  "sil_gate": "-25:0.5:200:50:-3",
+  "voice_hold": "500:-6:0.35:in:6:neardet",
+  "timeline_s": {
+    "target": [
+      [
+        0.3,
+        5.8
+      ],
+      [
+        10.5,
+        12.0
+      ]
+    ],
+    "interferer_-8dB": [
+      [
+        2.8,
+        7.6
+      ]
+    ],
+    "interferer_0dB": [
+      [
+        7.6,
+        9.0
+      ]
+    ],
+    "duration": 12.3,
+    "target_dbfs": -25.0,
+    "noise_dbfs": -60.0
+  },
+  "frames": 1230,
+  "count": {
+    "trig": 643,
+    "held": 966,
+    "cue": 560,
+    "prot": 560,
+    "veto": 228,
+    "zero_stage_off": 438,
+    "zero_stage_on": 210
+  },
+  "margin": {
+    "p_t_vs_tau": 0.002208536863327004,
+    "q_vs_0.5": 0.0022049695253372192,
+    "level_vs_peak_minus_lvl_db": 0.005512227530321212,
+    "lsnr_vs_-10": 0.15772247314453125,
+    "lsnr_vs_-3": 0.01564955711364746
+  },
+  "snr_neardet_vs_gateC_db": 6.096198492488522,
+  "files": {
+    "input": "input.wav",
+    "enroll": "enroll.wav",
+    "expected_neardet": "expected_out_neardet.wav",
+    "expected_gateC": "expected_out_gateC.wav",
+    "speaker_embedding": {
+      "file": "speaker_embedding.f32",
+      "shape": [
+        1,
+        192
+      ],
+      "dtype": "float32-le"
+    },
+    "tokens": {
+      "file": "tokens.f32",
+      "shape": [
+        1,
+        48,
+        128
+      ],
+      "dtype": "float32-le"
+    },
+    "lsnr": {
+      "file": "lsnr.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    },
+    "lsnr_vetoed": {
+      "file": "lsnr_vetoed.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    },
+    "q": {
+      "file": "q.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    },
+    "p_t": {
+      "file": "p_t.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    },
+    "level_db": {
+      "file": "level_db.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    },
+    "held": {
+      "file": "held.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    },
+    "cue": {
+      "file": "cue.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    },
+    "prot": {
+      "file": "prot.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    },
+    "gain_neardet": {
+      "file": "gain_neardet.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    },
+    "gain_gateC": {
+      "file": "gain_gateC.f32",
+      "shape": [
+        1230
+      ],
+      "dtype": "float32-le"
+    }
+  },
+  "source": {
+    "code": "scripts/export_v7_voice_hold.py",
+    "ckpt": "/mnt/4tb-nvme/work/joaorura/runs/v7-A2/snapshots/ckpt-00006249.pt"
+  }
+}
