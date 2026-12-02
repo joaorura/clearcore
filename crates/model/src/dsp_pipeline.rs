@@ -113,6 +113,8 @@ pub struct DspPipeline {
     /// Per-bin linear factors applied to the enhanced spectrum right before the iSTFT (the voice
     /// profile's EQ), exactly where `DfTract::set_spectral_eq_factors` applies them.
     spectral_eq_factors: Option<Vec<f32>>,
+    /// Copy of the target spectrum before the mask (reference of the gain floor).
+    floor_ref: Vec<Complex32>,
 }
 
 impl DspPipeline {
@@ -149,6 +151,7 @@ impl DspPipeline {
             rolling_spec_y,
             spec_buf,
             spectral_eq_factors: None,
+            floor_ref: vec![Complex32::default(); N_FREQS],
         })
     }
 
@@ -283,7 +286,7 @@ impl DspPipeline {
         &mut self,
         output_pred: &ModelFrameOutput,
     ) -> Result<AudioFrame, InferenceError> {
-        self.synthesize(output_pred, StagePolicy::LibDf, 1.0)
+        self.synthesize(output_pred, StagePolicy::LibDf, 1.0, None)
     }
 
     /// Pushes `spec` (a spectrum returned earlier by [`Self::analyze_detached`]) into the rolling
@@ -309,7 +312,34 @@ impl DspPipeline {
             ));
         }
         self.push_spectrum(spec);
-        self.synthesize(output_pred, policy, gain)
+        self.synthesize(output_pred, policy, gain, None)
+    }
+
+    /// [`Self::synthesize_delayed`] with a per-bin gain floor (pDFNet3 Pro v7 voice protection):
+    /// after the mask and the deep filter, every bin whose magnitude is below `floor` times the
+    /// magnitude of the same bin of the unmasked target spectrum becomes `floor` times that bin
+    /// (`floor <= 0` = no floor). The floor is applied before the EQ and the output `gain`.
+    pub fn synthesize_delayed_with_floor(
+        &mut self,
+        spec: &[Complex32],
+        output_pred: &ModelFrameOutput,
+        policy: StagePolicy,
+        gain: f32,
+        floor: f32,
+    ) -> Result<AudioFrame, InferenceError> {
+        if spec.len() != N_FREQS {
+            return Err(InferenceError::InputContract(format!(
+                "delayed spectrum holds {} bins, expected {N_FREQS}",
+                spec.len()
+            )));
+        }
+        if !gain.is_finite() || gain < 0.0 || !floor.is_finite() {
+            return Err(InferenceError::InputContract(
+                "output gain and floor must be finite (gain non-negative)".to_owned(),
+            ));
+        }
+        self.push_spectrum(spec);
+        self.synthesize(output_pred, policy, gain, (floor > 0.0).then_some(floor))
     }
 
     fn synthesize(
@@ -317,6 +347,7 @@ impl DspPipeline {
         output_pred: &ModelFrameOutput,
         policy: StagePolicy,
         gain: f32,
+        floor: Option<f32>,
     ) -> Result<AudioFrame, InferenceError> {
         self.validate_prediction(output_pred, policy)?;
         let (apply_gains, apply_gain_zeros, apply_df) = self.stages_for(output_pred.lsnr, policy);
@@ -326,6 +357,9 @@ impl DspPipeline {
         let spec_target = self.rolling_spec_y.get_mut(target_idx).ok_or_else(|| {
             InferenceError::InferenceExecution("rolling_spec_y index out of bounds".to_owned())
         })?;
+        if floor.is_some() {
+            self.floor_ref.copy_from_slice(spec_target);
+        }
 
         // Apply ERB mask stage (presence of the gains was validated above)
         if apply_gains {
@@ -345,6 +379,16 @@ impl DspPipeline {
         // Apply Stage 2 Deep Filtering (order-5 complex FIR filter)
         if let (true, Some(coefs)) = (apply_df, &output_pred.df_coefs) {
             self.apply_df_filter(coefs);
+        }
+
+        // Gain floor (voice protection): |Y| >= floor * |X| per bin, X = unmasked target.
+        if let Some(floor) = floor {
+            for (y, &x) in self.spec_buf.iter_mut().zip(&self.floor_ref) {
+                let fx = x * floor;
+                if y.norm_sqr() < fx.norm_sqr() {
+                    *y = fx;
+                }
+            }
         }
 
         // Retrieve noisy reference spectrum for post-filtering / attenuation limiting
@@ -1013,6 +1057,58 @@ mod tests {
             cleared.extend(pipeline.process_frame(frame, &mut backend)?);
         }
         assert_eq!(cleared, reference);
+        Ok(())
+    }
+
+    /// Voice-protection floor: a ZERO frame with floor `f` gives `f` times the unprocessed hop
+    /// (`|0| < f|X|` on every bin), a full-gain frame is left alone (`|X| >= f|X|`).
+    #[test]
+    fn gain_floor_lifts_masked_bins_to_the_fraction_of_the_input() -> Result<(), InferenceError> {
+        let floor = 0.5_f32;
+        let mut floored = DspPipeline::new(DspPipelineConfig::default())?;
+        let mut scaled = DspPipeline::new(DspPipelineConfig::default())?;
+        let mut untouched = DspPipeline::new(DspPipelineConfig::default())?;
+        let zero = ModelFrameOutput {
+            lsnr: -20.0,
+            erb_gains: None,
+            df_coefs: None,
+        };
+        let pass = ModelFrameOutput {
+            lsnr: 40.0,
+            erb_gains: None,
+            df_coefs: None,
+        };
+        let mut worst = 0.0f32;
+        let mut energy = 0.0f32;
+        for t in 0..40u16 {
+            let mut hop = [0.0f32; HOP_SAMPLES];
+            for (i, s) in hop.iter_mut().enumerate() {
+                let n = f32::from(t).mul_add(480.0, f32::from(u16::try_from(i).unwrap_or(0)));
+                *s = 0.3f32.mul_add((n * 0.031).sin(), 0.1 * (n * 0.0071).cos());
+            }
+            let spec = floored.analyze_detached(&hop)?.spec_noisy;
+            let a = floored.synthesize_delayed_with_floor(
+                &spec,
+                &zero,
+                StagePolicy::ZeroOrFull,
+                1.0,
+                floor,
+            )?;
+            let b = scaled.synthesize_delayed(&spec, &pass, StagePolicy::LibDf, floor)?;
+            let c = untouched.synthesize_delayed_with_floor(
+                &spec,
+                &pass,
+                StagePolicy::LibDf,
+                1.0,
+                floor,
+            )?;
+            for ((x, y), z) in a.iter().zip(&b).zip(&c) {
+                worst = worst.max((x - y).abs()).max((z - y / floor).abs());
+                energy += y * y;
+            }
+        }
+        assert!(energy > 1.0, "the hops reach the output");
+        assert!(worst < 1e-6, "worst {worst}");
         Ok(())
     }
 }
