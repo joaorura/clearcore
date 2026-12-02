@@ -5,7 +5,8 @@
 //! per-speaker embedding of the training bank (`bank.emb[bank.idx(spk)]`, other utterances of the
 //! same speaker). So an exact match is impossible by construction; what this checks is that the
 //! app's model, on the vector's enrollment audio, lands next to the bank vector of the same
-//! speaker (cosine 0.80-0.85 measured on 2026-11-15; a different ECAPA would be uncorrelated).
+//! speaker (cosine 0.77-0.82 measured on 2026-12-02 with the VCTK/LibriSpeech vectors, 0.80-0.85 with
+//! the earlier Common Voice ones; a different ECAPA would be uncorrelated).
 //! Exact identity needs the training encoder run on `enroll.wav` (open item of the hand-off).
 
 #![cfg(feature = "tract")]
