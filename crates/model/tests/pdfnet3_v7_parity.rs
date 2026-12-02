@@ -1,5 +1,5 @@
 //! Parity of the pDFNet3 Pro v7 streaming runtime (`pdfnet3_v7`) against the exporter's vectors
-//! (`tests/fixtures/pdfnet3_v7/<case>/`, VCTK 0.92 / LibriSpeech dev-clean speakers (CC BY 4.0, see
+//! (`tests/fixtures/pdfnet3_v7/<case>/`, VCTK 0.92 / `LibriSpeech` dev-clean speakers (CC BY 4.0, see
 //! the fixture `NOTICE.md`) + synthetic pink noise, no user voice), on tract and on ONNX Runtime,
 //! with and without the gate C.
 //!
@@ -224,7 +224,7 @@ fn v7_parity_on_onnx_runtime() {
 
 /// Voice protection `neardet` (pro-v7 H8) against the training eval (`scripts/export_v7_voice_hold.py`
 /// of the training repo: `ProfileFrameModel.set_gating` + `run_replica(floor=...)`, torch offline,
-/// `CC_SIL_GATE=-25:0.5:200:50:-3`, `CC_VOICE_HOLD=500:-6:0.35:in:6:neardet`). LibriSpeech
+/// `CC_SIL_GATE=-25:0.5:200:50:-3`, `CC_VOICE_HOLD=500:-6:0.35:in:6:neardet`). `LibriSpeech`
 /// dev-clean target and VCTK 0.92 other voice (CC BY 4.0) + synthetic pink noise: target alone, target + other voice at
 /// -8 dB, other voice alone at -8 dB and at 0 dB, silence, target again (1230 frames).
 /// Every per-frame decision must match exactly and the audio within 100 dB SNR, protection on and
