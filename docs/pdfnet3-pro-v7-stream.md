@@ -137,6 +137,29 @@ saída do quadro t' ×= g
 Só vira silêncio quando o detector **e** o lsnr concordam; o `q` já tem 200 ms de lookahead, então o começo da palavra
 chega antes. Sem gate: `g ≡ 1`.
 
+## 7b. Proteção de voz `neardet` (adendo do app; pro-v7 H8, só inferência)
+
+Referência: repo de treino, `train/pro-v7` `7d65d29`, `tse_eval.voice_hold` (modo `neardet`) + `runtime_path.GainFloor`,
+`CC_VOICE_HOLD=500:-6:0.35:in:6:neardet` junto do gate C. Ligada por padrão (`V7Stream::set_voice_hold`); no daemon,
+`CLEARCORE_V7_VOICE_HOLD=0` desliga (diagnóstico). Avança uma vez por quadro de saída `t'`, decisões em f64:
+
+```
+L      = 10·log10(mean(x²) + 1e-12)          # x = hop de entrada do quadro t' (FIFO de níveis junto da de espectros)
+pk     = pk − 0,02 (se existe)               # 2 dB/s
+trig   = p_alvo ≥ 0,35;  se trig: pk = max(pk ?? L, L)
+near   = pk existe E p_alvo + p_outro ≥ 0,5 E L ≥ pk − 6
+trig  |= near
+held   = trig OU < 50 quadros desde o último trig;   cue = near OU < 10 quadros desde o último near
+prot   = held E cue
+lsnr_estágio = (held E lsnr < −10) ? 0 : lsnr     # veto do ZERO (decoders rodam); o gate C usa o lsnr original
+g      = prot ? max(gateC, 1) : gateC              # o gate C avança sempre
+prot:  depois da máscara + DF e antes de EQ/ganho, por bin: |Y| < f·|X| ⇒ Y = f·X, f = 10^(−6/20),
+       X = espectro alvo do quadro antes da máscara (o mesmo que recebe a máscara ERB)
+```
+
+Vetor: `crates/model/tests/fixtures/pdfnet3_v7/voice_hold_neardet/` (`scripts/export_v7_voice_hold.py` do repo de
+treino). Custo: o veto faz os decoders rodarem em mais quadros; o pior hop não muda.
+
 ## 8. Latência
 
 | | |
@@ -160,7 +183,7 @@ Bem abaixo do tempo real (RTF ≈ 0,1–0,2). erb_dec/df_dec só rodam fora do e
 
 ## 10. Vetores de paridade (`vectors/<caso>/`)
 
-Falantes do Common Voice pt (CC0) e ruído rosa sintético; nenhum áudio do usuário. Casos: `alvo_interf_sir0_snr10`
+Falantes do VCTK 0.92 e do LibriSpeech dev-clean (CC BY 4.0, atribuição em `crates/model/tests/fixtures/pdfnet3_v7/NOTICE.md`) e ruído rosa sintético; nenhum áudio do usuário nem do Common Voice (os termos dele proíbem re-hospedar o áudio). Casos: `alvo_interf_sir0_snr10`
 (alvo + outra voz, SIR 0, SNR 10), `alvo_snr0` (alvo sozinho em ruído forte), `so_interf_snr20` (só a outra voz).
 Cada caso (índice em `case.json`; `.f32` = float32 LE com a forma no índice):
 

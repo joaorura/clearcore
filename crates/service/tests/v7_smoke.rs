@@ -2,7 +2,8 @@
 //! in production (bundled Pro v3 full + bundled v7), a v7 profile in a profile store, isolation
 //! turned on over IPC, the profile delivered by `attach_profile_store`, then a vector WAV (CC0
 //! voices, no user audio) hop by hop through the supervisor (studio chain included), compared
-//! with the exporter's expected output.
+//! with the exporter's expected output. The vector is the voice-protection one (`neardet`, gate C
+//! included), so this also proves the protection is on by default in the daemon.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -36,7 +37,7 @@ fn root() -> PathBuf {
 
 fn case(file: &str) -> PathBuf {
     root()
-        .join("crates/model/tests/fixtures/pdfnet3_v7/alvo_interf_sir0_snr10")
+        .join("crates/model/tests/fixtures/pdfnet3_v7/voice_hold_neardet")
         .join(file)
 }
 
@@ -101,7 +102,7 @@ fn daemon_applies_a_v7_profile_and_processes_a_vector_wav() {
     assert_eq!(status["voice_profile_state"], "active");
 
     let input = wav(&case("input.wav"));
-    let expected = wav(&case("expected_out_gateC.wav"));
+    let expected = wav(&case("expected_out_neardet.wav"));
     let mut output = Vec::with_capacity(input.len());
     let start = std::time::Instant::now();
     for chunk in input.chunks_exact(480) {
@@ -122,7 +123,7 @@ fn daemon_applies_a_v7_profile_and_processes_a_vector_wav() {
         .sum();
     let snr = 10.0 * (signal / noise.max(1e-30)).log10();
     println!(
-        "daemon smoke: {} hops in {:.1} ms ({:.1} ms per s of audio), SNR vs expected_out_gateC = {snr:.1} dB",
+        "daemon smoke: {} hops in {:.1} ms ({:.1} ms per s of audio), SNR vs expected_out_neardet = {snr:.1} dB",
         input.len() / 480,
         elapsed * 1000.0,
         elapsed * 1000.0 / (input.len() as f64 / 48_000.0)
