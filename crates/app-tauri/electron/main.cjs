@@ -15,7 +15,7 @@ const enrollmentIpc = require('./enrollment-ipc.cjs');
 const appLogger = require('./app-logger.cjs');
 
 // ClearCore Runtime Application Version
-const APP_VERSION = '0.1.0-beta.3';
+const APP_VERSION = '0.1.0-beta.4';
 app.setVersion(APP_VERSION);
 
 // Enforce single instance lock (in production)
@@ -2234,6 +2234,52 @@ ipcMain.handle('set_voice_isolation_intensity', async (_event, args) => {
   }
   bumpClearcoreGeneration();
   return { success: !forwardError, voice_isolation_intensity: intensity };
+});
+
+// Neural model of the virtual microphone (beta.4): 'isolation-v7' (voice isolation, pDFNet3 Pro
+// v7) or 'dfn3' (the original DeepFilterNet3, noise reduction only, no enrollment needed). The
+// service persists it in settings.json and bumps the shared-state generation; the helper's
+// filter switches between hops (cross-faded).
+const NOISE_MODELS = ['isolation-v7', 'dfn3'];
+
+ipcMain.handle('get_noise_model', async () => {
+  if (await isDaemonResponsive()) {
+    try {
+      const status = await getDaemonStatus();
+      if (NOISE_MODELS.includes(status?.noise_model)) return status.noise_model;
+    } catch {
+      // fall through to the last value the app saw
+    }
+  }
+  const saved = readAppSettings().noise_model;
+  return NOISE_MODELS.includes(saved) ? saved : 'isolation-v7';
+});
+
+ipcMain.handle('set_noise_model', async (_event, args) => {
+  const model = typeof args === 'string' ? args : (args && typeof args === 'object' ? args.model : undefined);
+  if (!NOISE_MODELS.includes(model)) {
+    return { success: false, error: 'invalid_model' };
+  }
+  let forwardError = null;
+  let serviceResp = null;
+  if (await isDaemonResponsive()) {
+    try {
+      // Loading the other model in the service can take a moment: generous timeout.
+      serviceResp = await sendIpcRequest({ SetNoiseModel: { model } }, {}, 15000);
+    } catch (e) {
+      forwardError = e.message;
+      console.log('[Clearcore IPC] Daemon SetNoiseModel failed:', e.message);
+    }
+  } else {
+    forwardError = 'service_unavailable';
+  }
+  if (!forwardError) writeAppSettings({ noise_model: model });
+  bumpClearcoreGeneration();
+  const merged = await readMergedVoiceProfile();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('voice-profile-update', merged);
+  }
+  return { success: !forwardError, noise_model: forwardError ? undefined : model, error: forwardError, serviceResp };
 });
 
 ipcMain.handle('get_voice_profile', () => readMergedVoiceProfile());

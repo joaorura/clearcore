@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from './i18n';
 import { invokeBridge } from './bridge';
 import { logger } from './utils/logger';
-import type { CallSuggestionTake, InputDeviceInfo } from './types';
+import type { CallSuggestionTake, InputDeviceInfo, NoiseModel } from './types';
 import { errorLabel } from './voice/enrollmentErrors';
 import { buildEnrollmentLabels, hasServiceVoiceProfile, profileSampleIds, samplesUsedInProfile, showStaleProfileNotice } from './voice/hooks/voiceProfileLogic';
 import { stepAfterSelect } from './voice/hooks/guidedSteps';
@@ -40,6 +40,8 @@ import {
 import { Tabs, type TabDef } from './voice/Tabs';
 
 export interface VoiceProfileCardProps {
+  /** Selected neural model: with `dfn3` the isolation is off and the profile only sets the EQ. */
+  noiseModel?: NoiseModel;
   selectedInputId?: string;
   virtualMicPresent?: boolean;
   inputDevices?: InputDeviceInfo[];
@@ -72,7 +74,13 @@ export type {
   JobOutcome,
 } from './voice/hooks/voiceProfileLogic';
 
+/** With the original DeepFilterNet3 the voice isolation toggle is unavailable (EQ only). */
+export function isolationToggleAvailable(noiseModel: NoiseModel | undefined): boolean {
+  return noiseModel !== 'dfn3';
+}
+
 export const VoiceProfileCard: React.FC<VoiceProfileCardProps> = ({
+  noiseModel,
   selectedInputId,
   virtualMicPresent: _virtualMicPresent,
   inputDevices,
@@ -282,7 +290,8 @@ export const VoiceProfileCard: React.FC<VoiceProfileCardProps> = ({
     { id: 'profile', label: t('voiceProfile.tabProfile') },
   ].map((tab) => ({ ...tab, disabled: (isRecording || isSubmitting || profile.isBuilding) && tab.id !== activeTab }));
 
-  const isVoiceIsolationActive = profileStatus.is_voice_profile_active === true;
+  const isolationAvailable = isolationToggleAvailable(noiseModel);
+  const isVoiceIsolationActive = isolationAvailable && profileStatus.is_voice_profile_active === true;
   const hasProfile = hasServiceVoiceProfile(profileStatus);
 
   const handleToggleVoiceIsolation = async (enabled: boolean) => {
@@ -347,7 +356,7 @@ export const VoiceProfileCard: React.FC<VoiceProfileCardProps> = ({
             feedback={feedbackFor('profile')}
             onBuildProfile={() => void handleBuildProfile('profile')}
             onResetEnrollment={() => void handleResetEnrollment()}
-            onToggleVoiceIsolation={(enabled) => void handleToggleVoiceIsolation(enabled)}
+            onToggleVoiceIsolation={isolationAvailable ? (enabled) => void handleToggleVoiceIsolation(enabled) : undefined}
             stale={showStaleProfileNotice(profileStatus, sampleList ? profileSampleIds(samples) : null, profile.idsAtBuild)}
           />
         );
@@ -396,7 +405,7 @@ export const VoiceProfileCard: React.FC<VoiceProfileCardProps> = ({
             <h2 className="card-title" style={{ margin: 0 }}>{t('voiceProfile.title')}</h2>
             <span className={`status-pill ${status.active ? 'pill-active' : 'pill-pending'}`}>{status.text}</span>
           </div>
-          {hasProfile && (
+          {hasProfile && isolationAvailable && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <label
                 className="toggle-switch-wrapper"
@@ -419,6 +428,11 @@ export const VoiceProfileCard: React.FC<VoiceProfileCardProps> = ({
         <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: 6, lineHeight: 1.45 }}>
           {t('voiceProfile.description')}
         </p>
+        {!isolationAvailable && (
+          <div role="note" data-testid="voice-profile-dfn3-note" style={{ fontSize: '0.82rem', color: '#93c5fd', marginTop: 6 }}>
+            {t('voiceProfile.dfn3EqOnlyNotice')}
+          </div>
+        )}
       </div>
 
       {legacyNotice && (
