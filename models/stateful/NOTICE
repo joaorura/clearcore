@@ -3,9 +3,9 @@ DeepFilterNet3 (original model of the "dfn3" noise model in Clearcore)
 Weights: DeepFilterNet3, https://github.com/Rikorose/DeepFilterNet (tag v0.5.6,
 DeepFilterNet3_onnx.tar.gz). Copyright (c) 2021 Hendrik Schröter.
 Licensed under either of
-  - MIT license (https://github.com/Rikorose/DeepFilterNet/blob/v0.5.6/LICENSE-MIT), or
-  - Apache License, Version 2.0 (https://github.com/Rikorose/DeepFilterNet/blob/v0.5.6/LICENSE-APACHE)
-at your option.
+  - MIT license (LICENSE-MIT in this directory), or
+  - Apache License, Version 2.0 (LICENSE-APACHE in this directory)
+at your option. Both texts are the upstream DeepFilterNet files.
 
 The three graphs in this directory (enc.onnx, erb_dec.onnx, df_dec.onnx) are a derived work of
 those weights: the recurrent states and the delay rings of the temporal convolutions are exposed as

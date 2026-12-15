@@ -214,8 +214,8 @@ if (embedsOpenVino(platform, arch)) {
 //   pDFNet3 Pro derives from) into bundle root and resources.
 // - models/stateful/{enc,erb_dec,df_dec}.onnx + config.ini (the original DeepFilterNet3, the
 //   "dfn3" noise model since beta.4: noise reduction only) into resources/models/stateful/ and
-//   bundle root models/stateful/, with README.md and NOTICE (MIT OR Apache-2.0 attribution).
-//   Mandatory and SHA-256 verified like the archives above (pins: APPROVED_STATEFUL_DIGESTS in
+//   bundle root models/stateful/, with README.md, NOTICE, LICENSE-MIT and LICENSE-APACHE.
+//   Mandatory; the three graphs are SHA-256 verified like the archives above (pins: APPROVED_STATEFUL_DIGESTS in
 //   crates/model/src/ort_backend.rs). Its TensorRT engines and vendor/approved/ are NOT shipped.
 console.log('🧠 Bundling the pDFNet3 Pro isolation model and the enrollment model...');
 
@@ -255,8 +255,16 @@ const DFN3_STATEFUL = {
   'enc.onnx': 'b144f14c9daa1adac96fc4a055abd92c052bd09907f07b7f22c8a42e4f72ce15',
   'erb_dec.onnx': 'fca0f1a8eadb80aae276574c91508b14e7007b4b4845de57bb75d9192b041a49',
   'df_dec.onnx': '26470a38540042085608fc4d57beb6bd02152706bdcfbd583fe292d7e9874181',
-  'config.ini': '415eb925d44990d938fb739f514aa3662c1ec0ea836cff044fa1291b82cb4290',
 };
+// Copied but not hashed: text files a Windows checkout could rewrite with CRLF
+// (.gitattributes keeps them -text; the runtime only reads the three graphs).
+const DFN3_TEXT_FILES = ['config.ini', 'README.md', 'NOTICE', 'LICENSE-MIT', 'LICENSE-APACHE'];
+for (const file of ['config.ini', 'NOTICE', 'LICENSE-MIT', 'LICENSE-APACHE']) {
+  if (!fs.existsSync(path.join(repoRoot, 'models', 'stateful', file))) {
+    console.error(`❌ Missing DeepFilterNet3 file: models/stateful/${file}`);
+    process.exit(1);
+  }
+}
 const statefulSrc = path.join(repoRoot, 'models', 'stateful');
 for (const [file, expected] of Object.entries(DFN3_STATEFUL)) {
   const source = path.join(statefulSrc, file);
@@ -272,7 +280,7 @@ for (const [file, expected] of Object.entries(DFN3_STATEFUL)) {
 }
 for (const dest of [path.join(resourcesDir, 'models', 'stateful'), path.join(bundleDir, 'models', 'stateful')]) {
   fs.mkdirSync(dest, { recursive: true });
-  for (const file of [...Object.keys(DFN3_STATEFUL), 'README.md', 'NOTICE']) {
+  for (const file of [...Object.keys(DFN3_STATEFUL), ...DFN3_TEXT_FILES]) {
     const source = path.join(statefulSrc, file);
     if (fs.existsSync(source)) fs.copyFileSync(source, path.join(dest, file));
   }

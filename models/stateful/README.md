@@ -3,7 +3,7 @@
 > **Distribuído desde a v0.1.0-beta.4** como o modelo **"DeepFilterNet3 original"** (`noise_model` =
 > `dfn3` no `settings.json`, escolhido na UI): só redução de ruído, sem isolamento de voz, sem exigir
 > perfil de voz (um perfil existente define só o equalizador). Os pacotes levam os três `.onnx`, o
-> `config.ini`, este README e o `NOTICE` (atribuição `MIT OR Apache-2.0`) em `models/stateful/` e
+> `config.ini`, este README, o `NOTICE` e os textos `LICENSE-MIT`/`LICENSE-APACHE` (`MIT OR Apache-2.0`) em `models/stateful/` e
 > `resources/models/stateful/`; os engines TensorRT (`tensorrt/`) continuam fora dos pacotes. Entre a
 > v0.1.0-beta.1 e a beta.3 os pacotes levavam só o pDFNet3 Pro.
 >

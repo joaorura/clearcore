@@ -96,7 +96,9 @@ jobs:
             "Clearcore-linux-x64/models/stateful/enc.onnx" \
             "Clearcore-linux-x64/models/stateful/erb_dec.onnx" \
             "Clearcore-linux-x64/models/stateful/df_dec.onnx" \
-            "Clearcore-linux-x64/models/stateful/NOTICE"; do
+            "Clearcore-linux-x64/models/stateful/NOTICE" \
+            "Clearcore-linux-x64/models/stateful/LICENSE-MIT" \
+            "Clearcore-linux-x64/models/stateful/LICENSE-APACHE"; do
             if ! grep -qx "./${entry}\|${entry}" "${RUNNER_TEMP}/linux-package-listing.txt"; then
               echo "::error::${entry} ausente em ${TARBALL}"
               exit 1
