@@ -5,6 +5,8 @@ mod archive;
 mod archive_adversarial_tests;
 mod asset_manifest;
 #[cfg(any(feature = "tract", feature = "ort"))]
+pub mod dfn3_base;
+#[cfg(any(feature = "tract", feature = "ort"))]
 pub mod dsp_pipeline;
 pub mod enrollment;
 pub mod enrollment_builder;

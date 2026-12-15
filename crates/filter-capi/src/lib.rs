@@ -16,6 +16,13 @@
 //!   for the v3 model (neutral voice); the EQ is applied before the iSTFT — see [`core`],
 //!   [`profile_v2`] and `docs/virtual-mic-filter.md`.
 //!
+//! - Noise model (`noise_model` of `settings.json`, beta.4): `isolation-v7` (the above) or `dfn3`,
+//!   the original `DeepFilterNet3` from `<models>/stateful/` (pinned), noise reduction only: the
+//!   voice isolation is off, a stored profile is optional and only sets the EQ. Both cores are
+//!   loaded at creation, so a switch (on `clearcore_filter_reload_active_profile`) is a flag
+//!   change: the entered route starts from a reset stream and the first hop is cross-faded
+//!   (10 ms) from the route it leaves, so there is no step in the output.
+//!
 //! The C ABI is unchanged for the helper; `clearcore_filter_status_json` is new and optional.
 
 pub mod core;
@@ -32,7 +39,7 @@ use std::sync::Arc;
 
 use realtime_noise_contracts::AudioFrame;
 use realtime_noise_model::{ACTIVE_PROFILE_FILE_NAME, ALGORITHM_LATENCY_SAMPLES, ProfileStore};
-use realtime_noise_service::settings::{Settings, default_settings_path};
+use realtime_noise_service::settings::{NoiseModel, Settings, default_settings_path};
 use studio_dsp::{Preset, StudioChain, StudioControl};
 
 use crate::core::{ModelKind, NeuralCore};
@@ -54,6 +61,41 @@ pub struct ClearcoreFilter {
     v7: Option<V7Stream<Box<dyn GraphSession>>>,
     /// The v7 processes the hops (a v7 profile is applied at intensity > 0).
     v7_active: bool,
+    /// The original `DeepFilterNet3` (`None`: `models/stateful/` missing or failed to load).
+    dfn3: Option<NeuralCore>,
+    /// The selected noise model (`settings.json`).
+    noise_model: NoiseModel,
+    /// The route that produced the last hop (a change cross-fades the next hop).
+    last_route: Route,
+    /// `last_route` produced audio since the filter was created or reset (only then is there
+    /// something to cross-fade from).
+    last_route_live: bool,
+}
+
+/// Which model processes a hop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// pDFNet3 Pro v3 full (neutral or embedding-conditioned).
+    V3,
+    /// pDFNet3 Pro v7 (voice isolation with a v7 profile).
+    V7,
+    /// The original `DeepFilterNet3`.
+    Dfn3,
+}
+
+/// Builds the original `DeepFilterNet3` core for `backend`, or logs why not.
+fn load_dfn3(repo_root: &Path, backend: Option<&str>) -> Option<NeuralCore> {
+    let result = select::resolve_dfn3(repo_root).and_then(|source| {
+        let engine = select::build_engine(&source, backend, LatencyPolicy::from_env())?;
+        NeuralCore::new(source.kind(), engine).map_err(|e| format!("{e:?}"))
+    });
+    match result {
+        Ok(core) => Some(core),
+        Err(reason) => {
+            eprintln!("[clearcore_filter] DeepFilterNet3 unavailable ({reason}); dfn3 mode off");
+            None
+        }
+    }
 }
 
 /// Loads the bundled pDFNet3 Pro v7 on ONNX Runtime (1 intra-op thread), or logs why not.
@@ -112,7 +154,111 @@ impl ClearcoreFilter {
             active_profile_id: None,
             v7: load_v7(repo_root),
             v7_active: false,
+            dfn3: load_dfn3(repo_root, backend),
+            noise_model: NoiseModel::IsolationV7,
+            last_route: Route::V3,
+            last_route_live: false,
         })
+    }
+
+    /// The selected noise model.
+    #[must_use]
+    pub const fn noise_model(&self) -> NoiseModel {
+        self.noise_model
+    }
+
+    /// Whether the original `DeepFilterNet3` is loaded.
+    #[must_use]
+    pub const fn dfn3_loaded(&self) -> bool {
+        self.dfn3.is_some()
+    }
+
+    /// Drops the `DeepFilterNet3` core (tests of a package without `models/stateful/`).
+    #[doc(hidden)]
+    pub fn disable_dfn3(&mut self) {
+        self.dfn3 = None;
+    }
+
+    /// Selects the noise model. With `dfn3` the voice isolation is withdrawn at once (neutral v3
+    /// underneath, v7 off); the profile EQ follows on the next profile (re)load. Takes effect on
+    /// the next hop, cross-faded.
+    pub fn set_noise_model(&mut self, model: NoiseModel) -> Result<(), String> {
+        if model == NoiseModel::Dfn3 && self.noise_model != NoiseModel::Dfn3 {
+            self.clear_profile()?;
+        }
+        self.noise_model = model;
+        Ok(())
+    }
+
+    /// The route the next hop takes.
+    #[must_use]
+    pub const fn route(&self) -> Route {
+        match self.noise_model {
+            NoiseModel::Dfn3 if self.dfn3.is_some() => Route::Dfn3,
+            _ if self.v7_active && self.v7.is_some() => Route::V7,
+            _ => Route::V3,
+        }
+    }
+
+    fn run_route(&mut self, route: Route, input: &AudioFrame) -> Result<AudioFrame, String> {
+        match route {
+            Route::V7 => match &mut self.v7 {
+                Some(v7) => v7.process(input).map_err(|e| format!("{e:?}")),
+                None => self.core.process(input).map_err(|e| format!("{e:?}")),
+            },
+            Route::Dfn3 => match &mut self.dfn3 {
+                Some(core) => core.process(input).map_err(|e| format!("{e:?}")),
+                None => self.core.process(input).map_err(|e| format!("{e:?}")),
+            },
+            Route::V3 => self.core.process(input).map_err(|e| format!("{e:?}")),
+        }
+    }
+
+    /// Zeroes the streaming state of `route` (it is entered fresh, never with stale audio).
+    fn reset_route(&mut self, route: Route) -> Result<(), String> {
+        match route {
+            Route::V7 => {
+                if let Some(v7) = &mut self.v7 {
+                    v7.reset();
+                }
+                Ok(())
+            }
+            Route::Dfn3 => match &mut self.dfn3 {
+                Some(core) => core.reset().map_err(|e| format!("{e:?}")),
+                None => Ok(()),
+            },
+            Route::V3 => self.core.reset().map_err(|e| format!("{e:?}")),
+        }
+    }
+
+    /// One hop of the neural model, cross-fading over the hop when the route changed.
+    fn neural_hop(&mut self, input: &AudioFrame) -> Result<AudioFrame, String> {
+        let route = self.route();
+        if route == self.last_route {
+            self.last_route_live = true;
+            return self.run_route(route, input);
+        }
+        let previous = self.last_route;
+        let live = self.last_route_live;
+        self.last_route = route;
+        self.last_route_live = true;
+        self.reset_route(route)?;
+        let entered = self.run_route(route, input)?;
+        if !live {
+            return Ok(entered);
+        }
+        let Ok(left) = self.run_route(previous, input) else {
+            return Ok(entered);
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let n = entered.len() as f32;
+        let mut out = entered;
+        for (i, (o, l)) in out.iter_mut().zip(left.iter()).enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let w = (i as f32 + 0.5) / n;
+            *o = w.mul_add(*o, (1.0 - w) * *l);
+        }
+        Ok(out)
     }
 
     /// Whether the v7 processes the hops now.
@@ -155,20 +301,13 @@ impl ClearcoreFilter {
             .map_err(|e| format!("{e:?}"))?;
         v7.set_spectral_eq_factors(factors)
             .map_err(|e| format!("{e:?}"))?;
-        if !self.v7_active {
-            v7.reset();
-        }
         self.v7_active = true;
         Ok(())
     }
 
     /// One hop through the neural core and the studio chain.
     pub fn process(&mut self, input: &AudioFrame) -> Result<AudioFrame, String> {
-        let mut out = match (&mut self.v7, self.v7_active) {
-            (Some(v7), true) => v7.process(input),
-            _ => self.core.process(input),
-        }
-        .map_err(|e| format!("{e:?}"))?;
+        let mut out = self.neural_hop(input)?;
         let preset = self.control.preset();
         if preset != self.applied_preset {
             self.chain.set_preset(preset);
@@ -200,6 +339,10 @@ impl ClearcoreFilter {
         if let Some(v7) = &mut self.v7 {
             v7.reset();
         }
+        if let Some(core) = &mut self.dfn3 {
+            core.reset().map_err(|e| format!("{e:?}"))?;
+        }
+        self.last_route_live = false;
         let preset = self.control.preset();
         let leveler = self.control.leveler_intensity();
         let mut chain = StudioChain::new(preset);
@@ -212,7 +355,7 @@ impl ClearcoreFilter {
 
     #[must_use]
     pub fn algorithmic_latency_samples(&self) -> u32 {
-        let model = if self.v7_active {
+        let model = if self.route() == Route::V7 {
             V7_LATENCY_SAMPLES
         } else {
             ALGORITHM_LATENCY_SAMPLES
@@ -248,6 +391,9 @@ impl ClearcoreFilter {
         profile: &StoredProfile,
         intensity: u8,
     ) -> Result<ProfileOutcome, String> {
+        if self.noise_model == NoiseModel::Dfn3 {
+            return self.apply_profile_eq_only(profile);
+        }
         if let (ModelKind::V3Full, StoredProfile::V2(p)) = (self.core.kind, profile)
             && self.v7.is_some()
         {
@@ -298,15 +444,52 @@ impl ClearcoreFilter {
                 },
             ),
             (ModelKind::V2Film, StoredProfile::V2(p)) => (p.eq.clone(), Conditioning::default()),
+            // The main core never runs the DeepFilterNet3; its profiles are EQ only anyway.
+            (ModelKind::Dfn3, StoredProfile::V2(p)) => (p.eq.clone(), Conditioning::default()),
+            (ModelKind::Dfn3, StoredProfile::V1(p)) => (p.eq.clone(), Conditioning::default()),
         };
         self.set_profile_parts(eq, conditioning)?;
         self.active_profile_id = Some(profile.id().to_owned());
         Ok(ProfileOutcome::Applied)
     }
 
-    /// Neutral conditioning, no EQ.
+    /// `dfn3` mode: the profile (any version, with or without v7 tokens) only sets the EQ of
+    /// the `DeepFilterNet3` core; no speaker conditioning anywhere (v3 neutral, v7 off). Without
+    /// the `DeepFilterNet3` core the EQ goes to the neutral v3 (noise reduction only either way).
+    pub fn apply_profile_eq_only(
+        &mut self,
+        profile: &StoredProfile,
+    ) -> Result<ProfileOutcome, String> {
+        let eq = match profile {
+            StoredProfile::V2(p) => p.eq.clone(),
+            StoredProfile::V1(p) => p.eq.clone(),
+        };
+        self.v7_active = false;
+        if let Some(core) = &mut self.dfn3 {
+            core.set_eq(eq).map_err(|e| format!("{e:?}"))?;
+            self.set_profile_parts(None, Conditioning::default())?;
+        } else {
+            self.set_profile_parts(eq, Conditioning::default())?;
+        }
+        self.active_profile_id = Some(profile.id().to_owned());
+        Ok(ProfileOutcome::Applied)
+    }
+
+    /// Whether the active core applies a profile EQ now.
+    #[must_use]
+    pub fn eq_active(&self) -> bool {
+        match (self.route(), &self.dfn3) {
+            (Route::Dfn3, Some(core)) => core.eq_active(),
+            _ => self.core.eq_active(),
+        }
+    }
+
+    /// Neutral conditioning, no EQ (on every core).
     pub fn clear_profile(&mut self) -> Result<(), String> {
         self.set_profile_parts(None, Conditioning::default())?;
+        if let Some(core) = &mut self.dfn3 {
+            core.set_eq(None).map_err(|e| format!("{e:?}"))?;
+        }
         self.v7_active = false;
         self.active_profile_id = None;
         Ok(())
@@ -336,8 +519,18 @@ impl ClearcoreFilter {
     /// Returns the C codes of `clearcore_filter_reload_active_profile`.
     pub fn reload_active_profile(&mut self) -> i32 {
         let settings = Settings::load(&default_settings_path());
+        self.reload_with(&settings)
+    }
+
+    /// [`Self::reload_active_profile`] with the settings already read: switches the noise model,
+    /// then applies the stored profile (`dfn3`: its EQ whatever `voice_isolation_enabled` says,
+    /// since the profile is optional there and never isolates).
+    pub fn reload_with(&mut self, settings: &Settings) -> i32 {
         let neutral = |f: &mut Self| if f.clear_profile().is_ok() { 0 } else { -4 };
-        if !settings.voice_isolation_enabled {
+        if self.set_noise_model(settings.noise_model).is_err() {
+            return -4;
+        }
+        if !settings.voice_isolation_enabled && settings.noise_model.isolates_voice() {
             return neutral(self);
         }
         let Some(dir) = ProfileStore::default_dir() else {
@@ -359,18 +552,28 @@ impl ClearcoreFilter {
     /// Diagnostics as a JSON object (see `clearcore_filter_status_json`).
     #[must_use]
     pub fn status_json(&self) -> String {
-        let latency = self.core.engine.latency();
+        let route = self.route();
+        let core = match (route, &self.dfn3) {
+            (Route::Dfn3, Some(core)) => core,
+            _ => &self.core,
+        };
+        let latency = core.engine.latency();
         serde_json::json!({
-            "model": if self.v7_active { V7_MODEL_ID } else { self.core.kind.name() },
+            "model": match route {
+                Route::V7 => V7_MODEL_ID,
+                Route::V3 | Route::Dfn3 => core.kind.name(),
+            },
+            "noise_model": self.noise_model.as_str(),
             "v7_loaded": self.v7.is_some(),
+            "dfn3_loaded": self.dfn3.is_some(),
             "latency_samples": self.algorithmic_latency_samples(),
-            "backend": self.core.engine.label(),
-            "fallback_reason": self.core.engine.fallback_reason(),
-            "standby": self.core.engine.has_standby(),
+            "backend": core.engine.label(),
+            "fallback_reason": core.engine.fallback_reason(),
+            "standby": core.engine.has_standby(),
             "profile_id": self.active_profile_id,
-            "speaker_conditioning": self.v7_active || self.core.speaker_active(),
-            "eq": self.core.eq_active(),
-            "silent_hops": self.core.silent_hops(),
+            "speaker_conditioning": route == Route::V7 || core.speaker_active(),
+            "eq": core.eq_active(),
+            "silent_hops": core.silent_hops(),
             "latency_us": {
                 "hops": latency.hops,
                 "p50": latency.p50_us,

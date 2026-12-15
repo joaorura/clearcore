@@ -104,6 +104,7 @@ fn save_then_load_round_trips_every_preset() {
             voice_isolation_enabled: true,
             voice_isolation_intensity: 100,
             voice_leveler: 0,
+            noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -126,6 +127,7 @@ fn save_writes_versioned_json_creates_parents_and_leaves_no_temporary_file() {
         voice_isolation_enabled: true,
         voice_isolation_intensity: 100,
         voice_leveler: 0,
+        noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
     }
     .save(&path)
     .unwrap();
@@ -167,6 +169,7 @@ fn save_replaces_a_stale_temporary_file() {
         voice_isolation_enabled: true,
         voice_isolation_intensity: 100,
         voice_leveler: 0,
+        noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
     }
     .save(&path)
     .unwrap();
@@ -187,6 +190,7 @@ fn failed_save_keeps_the_previous_file_intact() {
         voice_isolation_enabled: true,
         voice_isolation_intensity: 100,
         voice_leveler: 0,
+        noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
     }
     .save(&path)
     .unwrap();
@@ -200,6 +204,7 @@ fn failed_save_keeps_the_previous_file_intact() {
         voice_isolation_enabled: true,
         voice_isolation_intensity: 100,
         voice_leveler: 0,
+        noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
     }
     .save(&path);
 
@@ -218,6 +223,7 @@ fn persist_settings_reports_success_failure_and_absence_of_a_path() {
         voice_isolation_enabled: true,
         voice_isolation_intensity: 100,
         voice_leveler: 0,
+        noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
     };
 
     assert!(persist_settings(
@@ -246,6 +252,7 @@ fn settings_round_trips_backend_field() {
         voice_isolation_enabled: true,
         voice_isolation_intensity: 100,
         voice_leveler: 0,
+        noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
     };
     settings.save(&path).unwrap();
     assert_eq!(Settings::load(&path), settings);
@@ -305,6 +312,7 @@ fn settings_round_trips_filter_intensity_and_voice_isolation() {
         voice_isolation_enabled: false,
         voice_isolation_intensity: 100,
         voice_leveler: 0,
+        noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
     };
     settings.save(&path).unwrap();
     let loaded = Settings::load(&path);
@@ -328,6 +336,7 @@ fn settings_round_trips_voice_isolation_intensity() {
         voice_isolation_enabled: true,
         voice_isolation_intensity: 65,
         voice_leveler: 0,
+        noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
     };
     settings.save(&path).unwrap();
     let loaded = Settings::load(&path);
@@ -349,6 +358,7 @@ fn settings_round_trips_voice_leveler() {
         voice_isolation_enabled: true,
         voice_isolation_intensity: 100,
         voice_leveler: 85,
+        noise_model: realtime_noise_service::settings::NoiseModel::IsolationV7,
     };
     settings.save(&path).unwrap();
     let loaded = Settings::load(&path);

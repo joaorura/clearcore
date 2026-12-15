@@ -33,6 +33,8 @@ pub enum ModelKind {
     V3Full,
     /// v2 stateful: `FiLM`.
     V2Film,
+    /// The original `DeepFilterNet3` (noise reduction only, no speaker inputs).
+    Dfn3,
 }
 
 impl ModelKind {
@@ -41,6 +43,7 @@ impl ModelKind {
         match self {
             Self::V3Full => "pdfnet3-pro-v3-full",
             Self::V2Film => "pdfnet3-pro-v2-stateful",
+            Self::Dfn3 => realtime_noise_model::dfn3_base::DFN3_MODEL_ID,
         }
     }
 }
@@ -137,6 +140,7 @@ impl NeuralCore {
                 .film
                 .as_ref()
                 .is_some_and(|f| !f.is_identity()),
+            ModelKind::Dfn3 => false,
         }
     }
 

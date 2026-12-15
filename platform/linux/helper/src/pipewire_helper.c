@@ -507,7 +507,7 @@ void on_capture_process(void *userdata) {
         accumulator_init(&ctx->accumulator);
         noise_suppressor_reset(&ctx->suppressor);
         if (ctx->neural_filter && ctx->neural_reset_fn) {
-            (void)ctx->neural_reset_fn(ctx->neural_filter);
+            ctx->neural_reset_deferred = true;
         }
         /* Frames still queued for the virtual mic carry the old generation: the output callback
          * drops them instead of playing pre-pause audio. */
@@ -546,14 +546,22 @@ void on_capture_process(void *userdata) {
                 format_converter_f32_sanitize(raw_frame, processed_frame, HOP_SAMPLES);
             } else {
                 /* Active: Real-time neural noise suppression (DeepFilterNet3) */
-                if (ctx->neural_filter && ctx->neural_process_fn) {
+                if (ctx->neural_filter && ctx->neural_process_fn &&
+                    pthread_mutex_trylock(&ctx->neural_filter_mutex) == 0) {
+                    if (ctx->neural_reset_deferred && ctx->neural_reset_fn) {
+                        (void)ctx->neural_reset_fn(ctx->neural_filter);
+                    }
+                    ctx->neural_reset_deferred = false;
                     apply_studio_preset(ctx);
                     int rc = ctx->neural_process_fn(ctx->neural_filter, raw_frame, processed_frame);
+                    pthread_mutex_unlock(&ctx->neural_filter_mutex);
                     if (rc != 0) {
                         /* Fallback to DSP suppressor if neural inference reports an issue */
                         noise_suppressor_process(&ctx->suppressor, raw_frame, processed_frame, HOP_SAMPLES);
                     }
                 } else {
+                    /* No library, or the main thread holds the filter for a moment (profile
+                     * reload / noise model switch): the DSP suppressor covers this hop. */
                     noise_suppressor_process(&ctx->suppressor, raw_frame, processed_frame, HOP_SAMPLES);
                 }
             }
@@ -839,7 +847,10 @@ static void neural_log_status(pipewire_helper_context_t *ctx, const char *when) 
         return;
     }
     char status[1024];
-    if (ctx->neural_status_json_fn(ctx->neural_filter, status, sizeof(status)) >= 0) {
+    pthread_mutex_lock(&ctx->neural_filter_mutex);
+    int len = ctx->neural_status_json_fn(ctx->neural_filter, status, sizeof(status));
+    pthread_mutex_unlock(&ctx->neural_filter_mutex);
+    if (len >= 0) {
         fprintf(stderr, "[pipewire_helper] [FILTER] %s: %s\n", when, status);
     }
 }
@@ -1069,10 +1080,12 @@ static void neural_filter_init(pipewire_helper_context_t *ctx) {
 
 static void neural_filter_free(pipewire_helper_context_t *ctx) {
     if (!ctx) return;
+    pthread_mutex_lock(&ctx->neural_filter_mutex);
     if (ctx->neural_filter && ctx->neural_free_fn) {
         ctx->neural_free_fn(ctx->neural_filter);
         ctx->neural_filter = NULL;
     }
+    pthread_mutex_unlock(&ctx->neural_filter_mutex);
     if (ctx->neural_lib_handle) {
         dlclose(ctx->neural_lib_handle);
         ctx->neural_lib_handle = NULL;
@@ -1107,7 +1120,11 @@ static void profile_check_and_reload(pipewire_helper_context_t *ctx) {
     }
 
     if (ctx->neural_filter && ctx->neural_reload_active_profile_fn) {
+        /* Blocking on the main thread only; the realtime thread uses trylock and covers the
+         * few hops of a reload (or of a noise model switch) with the DSP suppressor. */
+        pthread_mutex_lock(&ctx->neural_filter_mutex);
         int rc = ctx->neural_reload_active_profile_fn(ctx->neural_filter);
+        pthread_mutex_unlock(&ctx->neural_filter_mutex);
         const char *kind = "profile";
         if (rc == 0) {
             kind = "cleared to neutral";
@@ -1150,6 +1167,8 @@ int pipewire_helper_init(pipewire_helper_context_t *ctx) {
     atomic_init(&ctx->blocking_violations, 0);
     atomic_init(&ctx->reset_pending, false);
     atomic_init(&ctx->stream_resets, 0);
+    pthread_mutex_init(&ctx->neural_filter_mutex, NULL);
+    ctx->neural_reset_deferred = false;
 
     accumulator_init(&ctx->accumulator);
     noise_suppressor_init(&ctx->suppressor);
@@ -1405,6 +1424,7 @@ void pipewire_helper_destroy(pipewire_helper_context_t *ctx) {
     }
     transport_bridge_free(&ctx->transport);
     neural_filter_free(ctx);
+    pthread_mutex_destroy(&ctx->neural_filter_mutex);
     if (ctx->shared_state) {
         munmap(ctx->shared_state, sizeof(clearcore_shared_state_t));
         ctx->shared_state = NULL;

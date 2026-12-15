@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdatomic.h>
+#include <pthread.h>
 #include <string.h>
 
 #include <pipewire/pipewire.h>
@@ -177,6 +178,14 @@ typedef struct pipewire_helper_context {
     clearcore_is_voice_profile_active_fn_t neural_is_voice_profile_active_fn;
     clearcore_status_json_fn_t neural_status_json_fn; /* optional: NULL on an old library */
     clearcore_reset_fn_t neural_reset_fn;             /* optional: NULL on an old library */
+
+    /* Serializes the filter between the realtime thread (process/reset/preset, trylock only:
+     * a busy filter makes that hop fall back to the DSP suppressor, never blocks) and the main
+     * thread (profile reload, which may also switch the noise model, status, free: blocking). */
+    pthread_mutex_t neural_filter_mutex;
+    /* A resume reset that found the filter busy runs before the next hop that gets the lock
+     * (realtime thread only). */
+    bool neural_reset_deferred;
 
     /* Resume reset: set by the main thread right before pw_stream_set_active(capture, true),
      * consumed (atomic exchange) at the start of the next on_capture_process, which then clears
