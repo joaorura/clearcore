@@ -9,6 +9,18 @@ ClearCore is a first-party, cross-platform realtime AI noise-suppression virtual
 
 ## [Unreleased]
 
+## [0.1.0-beta.4] - 2026-12-15
+
+### Added
+- **Selectable AI model** ("Modelo de IA" card in the app, `settings.json` `noise_model`, IPC `SetNoiseModel`): `isolation-v7` (default, the pDFNet3 Pro v7 voice isolation of 0.1.0-beta.3, unchanged) or `dfn3`, the **original DeepFilterNet3** (noise reduction only, no voice isolation, 30 ms of model latency).
+- The `dfn3` mode needs no voice enrollment; a stored voice profile is optional and only sets the spectral EQ (any profile version, with or without v7 tokens). The voice isolation toggle is hidden while it is selected.
+- `models/stateful/` (the DeepFilterNet3 stateful graphs, `MIT OR Apache-2.0`, `NOTICE` with the attribution) is shipped again in every package (8.6 MB per copy; like the pDFNet3 Pro archives it is placed in `models/` and `resources/models/`, so ~17 MB installed); every graph is SHA-256 pinned at build (`package-app.mjs`, release workflow) and at load time.
+- `GetStatus`: `noise_model`, `noise_models_available`, `voice_isolation_available`, `voice_profile_eq_only`; filter status JSON: `noise_model`, `dfn3_loaded`.
+
+### Changed
+- Model switches while audio flows are seamless: the virtual-mic filter keeps both models loaded, enters the new one with a reset stream and cross-fades the first 10 ms hop. The PipeWire helper now serializes the filter between the audio thread (`trylock`; a busy hop falls back to the DSP suppressor, never blocks) and the main-thread profile reload (`neural_filter_mutex`).
+- Isolation model unchanged: pDFNet3 Pro v7 (A2-300k), same archive and SHA-256 as 0.1.0-beta.3.
+
 ## [0.1.0-beta.3] - 2026-12-02
 
 ### Added
@@ -71,6 +83,7 @@ First beta release.
 - Requires an x86-64 CPU with AVX2 for the isolation model; on ARM64 builds it reports `MODEL_LOAD_FAILED` (known limitation of this beta).
 - Licensing: PolyForm Noncommercial License 1.0.0 (source code) and CC BY-NC 4.0 (models and documentation).
 
+[0.1.0-beta.4]: https://github.com/joaorura/clearcore/releases/tag/v0.1.0-beta.4
 [0.1.0-beta.3]: https://github.com/joaorura/clearcore/releases/tag/v0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/joaorura/clearcore/releases/tag/v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/joaorura/clearcore/releases/tag/v0.1.0-beta.1
