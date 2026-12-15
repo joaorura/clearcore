@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdatomic.h>
+#include <pthread.h>
 #include <string.h>
 
 #include <pipewire/pipewire.h>
@@ -97,6 +98,12 @@ typedef struct bounded_transport {
 typedef int (*clearcore_set_voice_profile_fn_t)(void *filter, const char *profile_json);
 typedef int (*clearcore_clear_voice_profile_fn_t)(void *filter);
 typedef int (*clearcore_reload_active_profile_fn_t)(void *filter);
+/* Optional (beta.4): the reload split in two so the disk I/O runs outside neural_filter_mutex.
+ * prepare reads settings.json + the active profile (never NULL), apply swaps them into the filter
+ * in memory (same codes as reload_active_profile), free releases the prepared reload. */
+typedef void *(*clearcore_reload_prepare_fn_t)(void);
+typedef int (*clearcore_reload_apply_fn_t)(void *filter, const void *reload);
+typedef void (*clearcore_reload_free_fn_t)(void *reload);
 typedef int (*clearcore_supports_voice_profile_fn_t)(const void *filter);
 typedef int (*clearcore_is_voice_profile_active_fn_t)(const void *filter);
 /* Optional (libraries with the manifest-driven pDFNet3 Pro v3 filter): diagnostics JSON with the
@@ -173,10 +180,21 @@ typedef struct pipewire_helper_context {
     clearcore_set_voice_profile_fn_t neural_set_voice_profile_fn;
     clearcore_clear_voice_profile_fn_t neural_clear_voice_profile_fn;
     clearcore_reload_active_profile_fn_t neural_reload_active_profile_fn;
+    clearcore_reload_prepare_fn_t neural_reload_prepare_fn; /* optional: NULL on an old library */
+    clearcore_reload_apply_fn_t neural_reload_apply_fn;     /* optional: NULL on an old library */
+    clearcore_reload_free_fn_t neural_reload_free_fn;       /* optional: NULL on an old library */
     clearcore_supports_voice_profile_fn_t neural_supports_voice_profile_fn;
     clearcore_is_voice_profile_active_fn_t neural_is_voice_profile_active_fn;
     clearcore_status_json_fn_t neural_status_json_fn; /* optional: NULL on an old library */
     clearcore_reset_fn_t neural_reset_fn;             /* optional: NULL on an old library */
+
+    /* Serializes the filter between the realtime thread (process/reset/preset, trylock only:
+     * a busy filter makes that hop fall back to the DSP suppressor, never blocks) and the main
+     * thread (profile reload, which may also switch the noise model, status, free: blocking). */
+    pthread_mutex_t neural_filter_mutex;
+    /* A resume reset that found the filter busy runs before the next hop that gets the lock
+     * (realtime thread only). */
+    bool neural_reset_deferred;
 
     /* Resume reset: set by the main thread right before pw_stream_set_active(capture, true),
      * consumed (atomic exchange) at the start of the next on_capture_process, which then clears

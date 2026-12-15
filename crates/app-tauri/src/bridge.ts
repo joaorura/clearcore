@@ -1,4 +1,5 @@
-import type { DenoiseMode, EngineStatus, VirtualMicStatus, InputDeviceInfo, StudioPreset, VoiceProfileStatus, VoiceSample, CallSuggestionTake } from './types';
+import type { DenoiseMode, EngineStatus, VirtualMicStatus, InputDeviceInfo, StudioPreset, VoiceProfileStatus, VoiceSample, CallSuggestionTake, NoiseModel, SetNoiseModelResult } from './types';
+import { isNoiseModel } from './types';
 import type { DiagnosticsData } from './diagnostics';
 
 export interface HardwareBackendItem {
@@ -64,6 +65,8 @@ export interface ClearcoreApi {
   setVoiceIsolation?: (enabled: boolean) => Promise<{ success: boolean; voice_isolation_enabled?: boolean; profile?: VoiceProfileStatus }>;
   getVoiceIsolationIntensity?: () => Promise<number>;
   setVoiceIsolationIntensity?: (intensity: number) => Promise<{ success: boolean; voice_isolation_intensity: number }>;
+  getNoiseModel?: () => Promise<NoiseModel>;
+  setNoiseModel?: (model: NoiseModel) => Promise<SetNoiseModelResult>;
   getCallTakes?: () => Promise<{ success: boolean; takes: CallSuggestionTake[] } | CallSuggestionTake[]>;
   getSampleAudio?: (id: string) => Promise<{ success: boolean; audioUrl?: string | null; errorCode?: string }>;
   listVoiceSamples?: () => Promise<unknown>;
@@ -224,6 +227,17 @@ export async function invokeBridge<T>(cmd: string, args?: Record<string, unknown
         return (await api.setVoiceIsolationIntensity(raw)) as unknown as T;
       }
     }
+    if (cmd === 'get_noise_model') {
+      if (typeof api.getNoiseModel === 'function') {
+        return (await api.getNoiseModel()) as unknown as T;
+      }
+    }
+    if (cmd === 'set_noise_model') {
+      if (typeof api.setNoiseModel === 'function') {
+        const model = (typeof args?.model === 'string' ? args.model : args) as NoiseModel;
+        return (await api.setNoiseModel(model)) as unknown as T;
+      }
+    }
     if (cmd === 'get_call_takes') {
       if (typeof api.getCallTakes === 'function') {
         return (await api.getCallTakes()) as unknown as T;
@@ -296,6 +310,16 @@ export async function invokeBridge<T>(cmd: string, args?: Record<string, unknown
     storageSet('clearcore_service_running', 'false');
     return { success: true, isRunning: false, virtualMic: { present: false, node_id: null, node_name: 'realtime-noise-source' } } as unknown as T;
   }
+  if (cmd === 'get_noise_model') {
+    const saved = storageGet('clearcore_noise_model');
+    return (isNoiseModel(saved) ? saved : 'isolation-v7') as unknown as T;
+  }
+  if (cmd === 'set_noise_model') {
+    const model = args?.model;
+    if (!isNoiseModel(model)) return { success: false, error: 'invalid_model' } as unknown as T;
+    storageSet('clearcore_noise_model', model);
+    return { success: true, noise_model: model } as unknown as T;
+  }
   if (cmd === 'get_studio_preset') {
     const saved = storageGet('clearcore_studio_preset');
     return (saved || 'Natural') as unknown as T;
@@ -351,10 +375,19 @@ export async function invokeBridge<T>(cmd: string, args?: Record<string, unknown
     return { success: true, id: String(args?.id ?? '') } as unknown as T;
   }
   if (cmd === 'export_diagnostics') {
-    return JSON.stringify({ app: 'ClearCore', version: '0.1.0-beta.3' }) as unknown as T;
+    return JSON.stringify({ app: 'ClearCore', version: '0.1.0-beta.4' }) as unknown as T;
   }
 
   return {} as T;
+}
+
+export async function getNoiseModel(): Promise<NoiseModel> {
+  const value = await invokeBridge<unknown>('get_noise_model');
+  return isNoiseModel(value) ? value : 'isolation-v7';
+}
+
+export async function setNoiseModel(model: NoiseModel): Promise<SetNoiseModelResult> {
+  return await invokeBridge<SetNoiseModelResult>('set_noise_model', { model });
 }
 
 export async function getFilterIntensity(): Promise<number> {

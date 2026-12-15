@@ -1,0 +1,15 @@
+# Model artifacts and pinned files are compared byte for byte (SHA-256): never let a
+# checkout convert their line endings (core.autocrlf on Windows would change the hash).
+*.onnx binary
+*.engine binary
+*.bin binary
+*.tar.gz binary
+*.wav binary
+*.flac binary
+*.npy binary
+*.npz binary
+models/** -text
+governance/** -text
+fixtures/** -text
+crates/*/tests/fixtures/** -text
+vendor/approved/** -text

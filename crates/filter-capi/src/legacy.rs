@@ -1,5 +1,6 @@
-//! pDFNet3 Pro v2 (three stateful graphs `enc`, `erb_dec`, `df_dec` with `FiLM`) — the model
-//! bundled today, used until the v3 FULL asset is installed.
+//! Three-graph stateful models (`enc`, `erb_dec`, `df_dec`): the pDFNet3 Pro v2 (with `FiLM`,
+//! development override only) and the original `DeepFilterNet3` (same ports without `FiLM`,
+//! `models/stateful/`, the `dfn3` noise model since beta.4).
 //!
 //! The ONNX Runtime engine mirrors `realtime_noise_model::ort_backend::OrtSpectralModel` (owned by
 //! the daemon side, which this crate does not edit) so that it can run on this crate's own
@@ -88,17 +89,33 @@ pub struct V2OrtEngine {
     beta_enc: Tensor<f32>,
     gamma_df: Tensor<f32>,
     beta_df: Tensor<f32>,
+    /// The graphs declare the `FiLM` inputs (v2); `false` for the original `DeepFilterNet3`.
+    film: bool,
 }
 
 impl V2OrtEngine {
+    /// pDFNet3 Pro v2 graphs (the `FiLM` inputs are required).
     pub fn new(graphs: &ArchiveGraphs) -> Result<Self, String> {
+        Self::build(graphs, true)
+    }
+
+    /// The original `DeepFilterNet3` stateful graphs (no `FiLM` inputs allowed).
+    pub fn new_base(graphs: &ArchiveGraphs) -> Result<Self, String> {
+        Self::build(graphs, false)
+    }
+
+    fn build(graphs: &ArchiveGraphs, film: bool) -> Result<Self, String> {
         let enc = ort_session(&graphs.enc)?;
         let erb_dec = ort_session(&graphs.erb_dec)?;
         let df_dec = ort_session(&graphs.df_dec)?;
-        if !(declares_film(&enc) && declares_film(&df_dec)) {
+        let declared = declares_film(&enc) && declares_film(&df_dec);
+        if film && !declared {
             return Err("the v2 graphs lack the FiLM inputs".to_owned());
         }
-        let film = [1, 1, FILM_HIDDEN_DIM as i64];
+        if !film && (declares_film(&enc) || declares_film(&df_dec)) {
+            return Err("the DeepFilterNet3 graphs must not declare FiLM inputs".to_owned());
+        }
+        let film_shape = [1, 1, FILM_HIDDEN_DIM as i64];
         let mut engine = Self {
             feat_erb: ort_zeros(&[1, 1, 1, DEFAULT_NB_ERB as i64])?,
             feat_spec: ort_zeros(&[1, 2, 1, DEFAULT_NB_DF as i64])?,
@@ -115,10 +132,11 @@ impl V2OrtEngine {
             df_c0: ort_zeros(&[1, 64, 1, DEFAULT_NB_DF as i64])?,
             df_h: ort_zeros(&[2, 1, GRU_HIDDEN])?,
             df_c0_buf: ort_zeros(&[1, 64, 4, DEFAULT_NB_DF as i64])?,
-            gamma_enc: ort_zeros(&film)?,
-            beta_enc: ort_zeros(&film)?,
-            gamma_df: ort_zeros(&film)?,
-            beta_df: ort_zeros(&film)?,
+            gamma_enc: ort_zeros(&film_shape)?,
+            beta_enc: ort_zeros(&film_shape)?,
+            gamma_df: ort_zeros(&film_shape)?,
+            beta_df: ort_zeros(&film_shape)?,
+            film,
             enc,
             erb_dec,
             df_dec,
@@ -168,18 +186,18 @@ impl Engine for V2OrtEngine {
                 .map_err(|e| e.to_string())
         };
 
-        let enc_out = self
-            .enc
-            .run(vec![
-                ("feat_erb", &self.feat_erb),
-                ("feat_spec", &self.feat_spec),
-                ("h_in", &self.enc_h),
-                ("feat_erb_buf", &self.enc_erb_buf),
-                ("feat_spec_buf", &self.enc_spec_buf),
-                ("gamma", &self.gamma_enc),
-                ("beta", &self.beta_enc),
-            ])
-            .map_err(|e| e.to_string())?;
+        let mut enc_inputs = vec![
+            ("feat_erb", &self.feat_erb),
+            ("feat_spec", &self.feat_spec),
+            ("h_in", &self.enc_h),
+            ("feat_erb_buf", &self.enc_erb_buf),
+            ("feat_spec_buf", &self.enc_spec_buf),
+        ];
+        if self.film {
+            enc_inputs.push(("gamma", &self.gamma_enc));
+            enc_inputs.push(("beta", &self.beta_enc));
+        }
+        let enc_out = self.enc.run(enc_inputs).map_err(|e| e.to_string())?;
         let lsnr = *get(&enc_out, "lsnr")?.first().ok_or("empty lsnr")?;
         let (e0, e1, e2, e3) = (
             get(&enc_out, "e0")?,
@@ -217,17 +235,17 @@ impl Engine for V2OrtEngine {
 
         ort_fill(&mut self.df_emb, &emb)?;
         ort_fill(&mut self.df_c0, &c0)?;
-        let df_out = self
-            .df_dec
-            .run(vec![
-                ("emb", &self.df_emb),
-                ("c0", &self.df_c0),
-                ("h_in", &self.df_h),
-                ("c0_buf", &self.df_c0_buf),
-                ("gamma", &self.gamma_df),
-                ("beta", &self.beta_df),
-            ])
-            .map_err(|e| e.to_string())?;
+        let mut df_inputs = vec![
+            ("emb", &self.df_emb),
+            ("c0", &self.df_c0),
+            ("h_in", &self.df_h),
+            ("c0_buf", &self.df_c0_buf),
+        ];
+        if self.film {
+            df_inputs.push(("gamma", &self.gamma_df));
+            df_inputs.push(("beta", &self.beta_df));
+        }
+        let df_out = self.df_dec.run(df_inputs).map_err(|e| e.to_string())?;
         let coefs = get(&df_out, "coefs")?;
         let df_h = get(&df_out, "h_out")?;
         let c0_buf = get(&df_out, "c0_buf_out")?;
@@ -257,6 +275,15 @@ impl Engine for V2OrtEngine {
     }
 
     fn set_conditioning(&mut self, conditioning: &Conditioning) -> Result<(), String> {
+        if !self.film {
+            return if conditioning.film.as_ref().is_none_or(|f| f.is_identity())
+                && conditioning.embedding.is_none()
+            {
+                Ok(())
+            } else {
+                Err("DeepFilterNet3 takes no speaker conditioning".to_owned())
+            };
+        }
         let values = film_values(conditioning);
         if values
             .iter()
@@ -271,7 +298,7 @@ impl Engine for V2OrtEngine {
     }
 
     fn supports_speaker(&self) -> bool {
-        true
+        self.film
     }
 
     fn export_state(&self) -> Option<Vec<Vec<f32>>> {
@@ -307,6 +334,23 @@ pub struct V2OpenVinoEngine {
 }
 
 impl V2OpenVinoEngine {
+    /// The original `DeepFilterNet3` graphs (no `FiLM` inputs).
+    pub fn new_base(graphs: &ArchiveGraphs, device: &str) -> Result<Self, String> {
+        let graphs = Dfn3Graphs {
+            enc: graphs.enc.clone(),
+            erb_dec: graphs.erb_dec.clone(),
+            df_dec: graphs.df_dec.clone(),
+        };
+        let session = Dfn3Session::load_graphs(&graphs, device).map_err(|e| e.to_string())?;
+        if session.supports_film() {
+            return Err("the DeepFilterNet3 graphs must not declare FiLM inputs".to_owned());
+        }
+        Ok(Self {
+            session,
+            out: Dfn3Output::new(),
+        })
+    }
+
     pub fn new(graphs: &ArchiveGraphs, device: &str) -> Result<Self, String> {
         let graphs = Dfn3Graphs {
             enc: graphs.enc.clone(),
@@ -341,6 +385,15 @@ impl Engine for V2OpenVinoEngine {
     }
 
     fn set_conditioning(&mut self, conditioning: &Conditioning) -> Result<(), String> {
+        if !self.session.supports_film() {
+            return if conditioning.film.as_ref().is_none_or(|f| f.is_identity())
+                && conditioning.embedding.is_none()
+            {
+                Ok(())
+            } else {
+                Err("DeepFilterNet3 takes no speaker conditioning".to_owned())
+            };
+        }
         let [ge, be, gd, bd] = film_values(conditioning);
         self.session
             .set_film(&ge, &be, &gd, &bd)
@@ -348,6 +401,6 @@ impl Engine for V2OpenVinoEngine {
     }
 
     fn supports_speaker(&self) -> bool {
-        true
+        self.session.supports_film()
     }
 }

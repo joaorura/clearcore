@@ -89,15 +89,25 @@ jobs:
             "Clearcore-linux-x64/models/pdfnet3/pdfnet3-pro-v3-full-stateful-asset-v1.tar.gz" \
             "Clearcore-linux-x64/resources/models/pdfnet3/pdfnet3-pro-v7-a2-300k-stateful-asset-v1.tar.gz" \
             "Clearcore-linux-x64/models/pdfnet3/pdfnet3-pro-v7-a2-300k-stateful-asset-v1.tar.gz" \
-            "Clearcore-linux-x64/models/enrollment/enrollment.onnx"; do
+            "Clearcore-linux-x64/models/enrollment/enrollment.onnx" \
+            "Clearcore-linux-x64/resources/models/stateful/enc.onnx" \
+            "Clearcore-linux-x64/resources/models/stateful/erb_dec.onnx" \
+            "Clearcore-linux-x64/resources/models/stateful/df_dec.onnx" \
+            "Clearcore-linux-x64/models/stateful/enc.onnx" \
+            "Clearcore-linux-x64/models/stateful/erb_dec.onnx" \
+            "Clearcore-linux-x64/models/stateful/df_dec.onnx" \
+            "Clearcore-linux-x64/models/stateful/NOTICE" \
+            "Clearcore-linux-x64/models/stateful/LICENSE-MIT" \
+            "Clearcore-linux-x64/models/stateful/LICENSE-APACHE"; do
             if ! grep -qx "./${entry}\|${entry}" "${RUNNER_TEMP}/linux-package-listing.txt"; then
               echo "::error::${entry} ausente em ${TARBALL}"
               exit 1
             fi
           done
-          # Only the pDFNet3 Pro ships: the base DFNet3 must not be in the package.
-          if grep -E "models/stateful/|vendor/approved/" "${RUNNER_TEMP}/linux-package-listing.txt"; then
-            echo "::error::o DFNet3 base (models/stateful ou vendor/approved) nao deve estar em ${TARBALL}"
+          # The original DeepFilterNet3 ships as models/stateful/ (the "dfn3" noise model, beta.4);
+          # its TensorRT engines and the raw release asset (vendor/approved) do not.
+          if grep -E "models/stateful/tensorrt/|vendor/approved/" "${RUNNER_TEMP}/linux-package-listing.txt"; then
+            echo "::error::engines TensorRT ou vendor/approved nao devem estar em ${TARBALL}"
             exit 1
           fi
           EXTRACT_DIR="$(mktemp -d "${RUNNER_TEMP}/linux-package-check.XXXXXX")"
@@ -127,12 +137,18 @@ jobs:
           (cd "${EXTRACT_DIR}/Clearcore-linux-x64/models/enrollment" && printf '%s\n' \
             "82a292b95121dd7d7e82a2f4515497512693d499f06bafa0d3d627bed34ad3c1  enrollment.onnx" \
             | sha256sum -c -)
+          # Pins mirrored from APPROVED_STATEFUL_DIGESTS (original DeepFilterNet3).
+          (cd "${EXTRACT_DIR}/Clearcore-linux-x64/models/stateful" && printf '%s\n' \
+            "b144f14c9daa1adac96fc4a055abd92c052bd09907f07b7f22c8a42e4f72ce15  enc.onnx" \
+            "fca0f1a8eadb80aae276574c91508b14e7007b4b4845de57bb75d9192b041a49  erb_dec.onnx" \
+            "26470a38540042085608fc4d57beb6bd02152706bdcfbd583fe292d7e9874181  df_dec.onnx" \
+            | sha256sum -c -)
           # The old exports (v2 tract/stateful) must not ship any more.
           if grep -E "pdfnet3-release-asset-v1|pdfnet3-stateful-asset-v1" "${RUNNER_TEMP}/linux-package-listing.txt"; then
             echo "::error::exports antigos do pDFNet3 Pro ainda presentes em ${TARBALL}"
             exit 1
           fi
-          echo "Pacote Linux OK: pipewire_helper, check-virtual-mic.sh, pDFNet3 Pro (SHA-256 conferido) e modelo de cadastro presentes"
+          echo "Pacote Linux OK: pipewire_helper, check-virtual-mic.sh, pDFNet3 Pro e DeepFilterNet3 (SHA-256 conferidos) e modelo de cadastro presentes"
 
       - name: Build Linux AppImage Package
         run: |

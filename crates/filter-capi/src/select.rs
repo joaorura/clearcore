@@ -27,7 +27,7 @@
 use std::path::{Path, PathBuf};
 
 use realtime_noise_model::{
-    ArchiveGraphs, BackendDescriptor, CpuProfile, PdfNet3DevArchive, pdfnet3_bundle,
+    ArchiveGraphs, BackendDescriptor, CpuProfile, PdfNet3DevArchive, dfn3_base, pdfnet3_bundle,
 };
 use realtime_noise_runtime_openvino::{DeviceKind, OpenVinoCore, fallback_order};
 
@@ -53,6 +53,10 @@ pub enum ModelSource {
         sha256: String,
         asset_id: &'static str,
     },
+    /// The original `DeepFilterNet3` (`models/stateful/`, every graph pinned).
+    Dfn3 {
+        graphs: ArchiveGraphs,
+    },
 }
 
 impl ModelSource {
@@ -61,6 +65,7 @@ impl ModelSource {
         match self {
             Self::V3(_) => ModelKind::V3Full,
             Self::V2 { .. } => ModelKind::V2Film,
+            Self::Dfn3 { .. } => ModelKind::Dfn3,
         }
     }
 
@@ -73,6 +78,10 @@ impl ModelSource {
             Self::V2 {
                 sha256, asset_id, ..
             } => ((*asset_id).to_owned(), sha256.clone()),
+            Self::Dfn3 { .. } => (
+                dfn3_base::DFN3_ASSET_ID.to_owned(),
+                realtime_noise_model::APPROVED_ASSET_SHA256.to_owned(),
+            ),
         };
         BackendDescriptor {
             backend: "clearcore-filter",
@@ -143,6 +152,14 @@ pub fn resolve_model(repo_root: &Path) -> Result<ModelSource, String> {
         .map_err(|e| format!("bundled v3 {}: {e}", path.display()))
 }
 
+/// The original `DeepFilterNet3` (the `dfn3` noise model): `<models>/stateful/` over
+/// [`model_dirs`], every graph checked against its pinned SHA-256. Missing or tampered = `Err`.
+pub fn resolve_dfn3(repo_root: &Path) -> Result<ModelSource, String> {
+    dfn3_base::load_dfn3_graphs_from(&model_dirs(repo_root))
+        .map(|graphs| ModelSource::Dfn3 { graphs })
+        .map_err(|e| format!("DeepFilterNet3 (models/stateful): {}", e.code()))
+}
+
 /// OpenVINO device kinds to try for a `backend` value, or `None` for ONNX Runtime.
 #[must_use]
 pub fn openvino_chain(backend: Option<&str>) -> Option<Vec<DeviceKind>> {
@@ -175,6 +192,7 @@ fn ort_engine(source: &ModelSource) -> Result<Box<dyn Engine>, String> {
     Ok(match source {
         ModelSource::V3(asset) => Box::new(v3_ort_engine(asset)?),
         ModelSource::V2 { graphs, .. } => Box::new(V2OrtEngine::new(graphs)?),
+        ModelSource::Dfn3 { graphs } => Box::new(V2OrtEngine::new_base(graphs)?),
     })
 }
 
@@ -183,6 +201,7 @@ pub fn openvino_engine(source: &ModelSource, device: &str) -> Result<Box<dyn Eng
     Ok(match source {
         ModelSource::V3(asset) => Box::new(v3_openvino_engine(asset, device)?),
         ModelSource::V2 { graphs, .. } => Box::new(V2OpenVinoEngine::new(graphs, device)?),
+        ModelSource::Dfn3 { graphs } => Box::new(V2OpenVinoEngine::new_base(graphs, device)?),
     })
 }
 

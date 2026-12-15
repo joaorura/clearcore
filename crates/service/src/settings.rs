@@ -30,6 +30,49 @@ const SETTINGS_DIR_NAME: &str = "clearcore";
 const FALLBACK_FILE_NAME: &str = "clearcore-settings.json";
 const TEMP_SUFFIX: &str = ".tmp";
 
+/// Which neural model processes the virtual microphone (persisted as `noise_model`).
+///
+/// - [`NoiseModel::IsolationV7`] (`"isolation-v7"`, the default and what beta.3 shipped): the
+///   pDFNet3 Pro v7 voice isolation (A2-300k + gate C + H8 voice protection) while a v7 voice
+///   profile is applied, the pDFNet3 Pro v3 full in neutral conditioning otherwise.
+/// - [`NoiseModel::Dfn3`] (`"dfn3"`): the original `DeepFilterNet3`, noise reduction only. Voice
+///   isolation is off; a stored voice profile is optional and only sets the spectral EQ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NoiseModel {
+    #[default]
+    #[serde(rename = "isolation-v7")]
+    IsolationV7,
+    #[serde(rename = "dfn3")]
+    Dfn3,
+}
+
+impl NoiseModel {
+    /// Wire and settings name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IsolationV7 => "isolation-v7",
+            Self::Dfn3 => "dfn3",
+        }
+    }
+
+    /// Parses a wire name (case-insensitive; `v7`/`isolation` and `deepfilternet3` are accepted).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "isolation-v7" | "isolation" | "v7" | "pdfnet3-pro-v7" => Some(Self::IsolationV7),
+            "dfn3" | "deepfilternet3" | "deepfilternet" => Some(Self::Dfn3),
+            _ => None,
+        }
+    }
+
+    /// Whether this model can isolate the user's voice (uses the speaker conditioning).
+    #[must_use]
+    pub const fn isolates_voice(self) -> bool {
+        matches!(self, Self::IsolationV7)
+    }
+}
+
 /// Configuração persistida. Contém o preset de acabamento de estúdio e o backend selecionado.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -45,6 +88,8 @@ pub struct Settings {
     pub voice_isolation_intensity: u8,
     /// Voice auto-leveler intensity 0–100 (0 = bypass, 50 = balanced, 100 = firm).
     pub voice_leveler: u8,
+    /// The neural model of the virtual microphone (default: voice isolation v7).
+    pub noise_model: NoiseModel,
 }
 
 impl Default for Settings {
@@ -57,6 +102,7 @@ impl Default for Settings {
             voice_isolation_enabled: false,
             voice_isolation_intensity: 100,
             voice_leveler: 0,
+            noise_model: NoiseModel::IsolationV7,
         }
     }
 }
@@ -77,6 +123,10 @@ struct SettingsFile {
     voice_isolation_intensity: u8,
     #[serde(default = "default_voice_leveler")]
     voice_leveler: u8,
+    /// Kept as raw JSON so an unknown name (a newer build) or a value of the wrong type falls
+    /// back to the default model instead of discarding the whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noise_model: Option<serde_json::Value>,
 }
 
 fn default_filter_intensity() -> u8 {
@@ -109,6 +159,12 @@ impl Settings {
                     && file.voice_isolation_enabled,
                 voice_isolation_intensity: file.voice_isolation_intensity.min(100),
                 voice_leveler: file.voice_leveler.min(100),
+                noise_model: file
+                    .noise_model
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(NoiseModel::parse)
+                    .unwrap_or_default(),
             },
             _ => Self::default(),
         }
@@ -122,10 +178,11 @@ impl Settings {
                 let parsed = Self::parse_or_default(&text);
                 log_info!(
                     "SETTINGS",
-                    "Loaded settings from {}: preset={:?}, backend={:?}",
+                    "Loaded settings from {}: preset={:?}, backend={:?}, noise_model={}",
                     path.display(),
                     parsed.preset,
-                    parsed.backend
+                    parsed.backend,
+                    parsed.noise_model.as_str()
                 );
                 parsed
             }
@@ -161,6 +218,9 @@ impl Settings {
             voice_isolation_enabled: self.voice_isolation_enabled,
             voice_isolation_intensity: self.voice_isolation_intensity,
             voice_leveler: self.voice_leveler,
+            noise_model: Some(serde_json::Value::String(
+                self.noise_model.as_str().to_owned(),
+            )),
         })
     }
 
@@ -306,5 +366,64 @@ mod tests {
         assert!((intensity_to_post_filter_beta(75) - 0.05).abs() < f32::EPSILON);
         assert!((intensity_to_post_filter_beta(100) - 0.10).abs() < f32::EPSILON);
         assert!((intensity_to_post_filter_beta(150) - 0.10).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_noise_model_defaults_to_isolation_and_round_trips() -> Result<(), serde_json::Error> {
+        assert_eq!(Settings::default().noise_model, NoiseModel::IsolationV7);
+        // A file written by beta.3 (no `noise_model`) keeps the isolation model.
+        let beta3 = r#"{"version":2,"preset":"Off","voice_isolation_enabled":true}"#;
+        let parsed = Settings::parse_or_default(beta3);
+        assert_eq!(parsed.noise_model, NoiseModel::IsolationV7);
+        assert!(parsed.voice_isolation_enabled);
+
+        let dfn3 = Settings {
+            noise_model: NoiseModel::Dfn3,
+            ..Settings::default()
+        };
+        let json = dfn3.to_json()?;
+        assert!(json.contains(r#""noise_model": "dfn3""#), "{json}");
+        assert_eq!(Settings::parse_or_default(&json), dfn3);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_noise_model_keeps_the_rest_of_the_file() {
+        let text =
+            r#"{"version":2,"preset":"Podcast","noise_model":"future-model","voice_leveler":40}"#;
+        let parsed = Settings::parse_or_default(text);
+        assert_eq!(parsed.noise_model, NoiseModel::IsolationV7);
+        assert_eq!(parsed.preset, Preset::Podcast);
+        assert_eq!(parsed.voice_leveler, 40);
+    }
+
+    #[test]
+    fn a_noise_model_of_the_wrong_type_keeps_the_rest_of_the_file() {
+        for value in ["7", "true", "null", r#"["dfn3"]"#, r#"{"model":"dfn3"}"#] {
+            let text = format!(
+                r#"{{"version":2,"preset":"Podcast","noise_model":{value},"voice_leveler":40}}"#
+            );
+            let parsed = Settings::parse_or_default(&text);
+            assert_eq!(parsed.noise_model, NoiseModel::IsolationV7, "{value}");
+            assert_eq!(parsed.preset, Preset::Podcast, "{value}");
+            assert_eq!(parsed.voice_leveler, 40, "{value}");
+        }
+    }
+
+    #[test]
+    fn noise_model_names_parse() {
+        for (text, model) in [
+            ("dfn3", NoiseModel::Dfn3),
+            ("DeepFilterNet3", NoiseModel::Dfn3),
+            ("isolation-v7", NoiseModel::IsolationV7),
+            ("isolation_v7", NoiseModel::IsolationV7),
+            ("v7", NoiseModel::IsolationV7),
+        ] {
+            assert_eq!(NoiseModel::parse(text), Some(model), "{text}");
+            assert_eq!(NoiseModel::parse(model.as_str()), Some(model));
+        }
+        assert_eq!(NoiseModel::parse("tract"), None);
+        assert!(NoiseModel::IsolationV7.isolates_voice());
+        assert!(!NoiseModel::Dfn3.isolates_voice());
     }
 }

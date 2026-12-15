@@ -1,7 +1,7 @@
-%global tag_version v0.1.0-beta.3
+%global tag_version v0.1.0-beta.4
 
 Name:           clearcore
-Version:        0.1.0_beta.3
+Version:        0.1.0_beta.4
 Release:        1%{?dist}
 Summary:        Realtime AI Noise Suppression Virtual Microphone (DeepFilterNet3)
 License:        PolyForm Noncommercial 1.0.0
@@ -107,6 +107,17 @@ gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
 %changelog
+* Tue Dec 15 2026 João Rura <joaorura@users.noreply.github.com> - 0.1.0_beta.4-1
+- Beta 4: choose the AI model in the app ("Modelo de IA"): voice isolation v7 (pDFNet3 Pro
+  v7 with voice protection, unchanged from beta 3, the default) or the original
+  DeepFilterNet3 (noise reduction only, no voice isolation, 30 ms of latency).
+- The DeepFilterNet3 mode needs no voice enrollment; an existing voice profile only sets
+  the equalizer there. The choice is saved in settings.json (noise_model).
+- Switching models while the virtual microphone runs is seamless (both models stay
+  loaded; the new one warms up while the old one is still heard, then a 10 ms
+  cross-fade; no silence, no restart).
+- Ships models/stateful/ (DeepFilterNet3, MIT OR Apache-2.0, NOTICE included; 8.6 MB per copy,
+  two copies like the pDFNet3 Pro, SHA-256 pinned).
 * Wed Dec 02 2026 João Rura <joaorura@users.noreply.github.com> - 0.1.0_beta.3-1
 - Beta 3: voice protection in isolation mode (pDFNet3 Pro v7, H8 neardet, on by default):
   while the detector recognises your voice, the silence gate does not cut and every band

@@ -34,6 +34,8 @@ contextBridge.exposeInMainWorld('clearcoreApi', {
   setVoiceIsolation: (enabled) => ipcRenderer.invoke('set_voice_isolation', enabled),
   getVoiceIsolationIntensity: () => ipcRenderer.invoke('get_voice_isolation_intensity'),
   setVoiceIsolationIntensity: (intensity) => ipcRenderer.invoke('set_voice_isolation_intensity', intensity),
+  getNoiseModel: () => ipcRenderer.invoke('get_noise_model'),
+  setNoiseModel: (model) => ipcRenderer.invoke('set_noise_model', { model }),
   getCallTakes: () => ipcRenderer.invoke('get_call_takes'),
   getSampleAudio: (id) => ipcRenderer.invoke('enrollment_get_sample_audio', { id }),
   listVoiceSamples: () => ipcRenderer.invoke('enrollment_list_samples'),

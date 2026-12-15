@@ -71,6 +71,21 @@ pub fn bump_linux_shared_state_generation() {
 }
 
 #[must_use]
+/// Whether the original `DeepFilterNet3` graphs (`models/stateful/`) are installed.
+fn dfn3_available() -> bool {
+    realtime_noise_model::dfn3_base::find_dfn3_dir().is_some()
+}
+
+/// The noise models this installation can run (`GetStatus.noise_models_available`): the
+/// isolation model always (it reports its own load errors), `dfn3` only when its graphs exist.
+fn available_noise_models() -> Vec<&'static str> {
+    let mut models = vec![settings::NoiseModel::IsolationV7.as_str()];
+    if dfn3_available() {
+        models.push(settings::NoiseModel::Dfn3.as_str());
+    }
+    models
+}
+
 pub fn linux_shared_state_path() -> PathBuf {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
@@ -190,6 +205,11 @@ impl ServiceDaemon {
             voice_isolation_enabled: false,
             voice_isolation_intensity: 100,
             voice_leveler: supervisor.voice_leveler_intensity(),
+            noise_model: if supervisor.base_dfn3() {
+                settings::NoiseModel::Dfn3
+            } else {
+                settings::NoiseModel::IsolationV7
+            },
         };
         Self {
             supervisor,
@@ -215,12 +235,57 @@ impl ServiceDaemon {
         daemon
             .supervisor
             .set_voice_leveler_intensity(settings.voice_leveler);
-        if let Some(ref backend) = settings.backend {
-            let _ = daemon.select_backend(backend);
-        }
+        daemon
+            .supervisor
+            .set_base_dfn3(settings.noise_model == settings::NoiseModel::Dfn3);
         daemon.settings = settings;
         daemon.settings_path = settings_path;
+        if let Some(backend) = daemon.settings.backend.clone() {
+            let _ = daemon.select_backend(&backend);
+        } else if daemon.supervisor.base_dfn3() {
+            let _ = daemon.select_backend("auto");
+        }
         daemon
+    }
+
+    /// Whether the stored voice profile conditions the audio: the user turned the voice profile on
+    /// AND the selected model isolates voices. With the original `DeepFilterNet3` the profile is
+    /// never applied as isolation (it only sets the EQ of the virtual-mic filter).
+    #[must_use]
+    pub fn isolation_applies(&self) -> bool {
+        self.settings.voice_isolation_enabled && self.settings.noise_model.isolates_voice()
+    }
+
+    /// Switches the neural model: persists it, reinstalls the daemon backend for the new model
+    /// and re-applies (or withdraws) the voice profile. The virtual-mic filter follows through
+    /// the shared-state generation bump (it re-reads `settings.json` between hops).
+    pub fn set_noise_model(&mut self, model: settings::NoiseModel) -> bool {
+        self.settings.noise_model = model;
+        let persisted = settings::persist_settings(&self.settings, self.settings_path.as_deref());
+        if self.supervisor.base_dfn3() != (model == settings::NoiseModel::Dfn3) {
+            self.supervisor
+                .set_base_dfn3(model == settings::NoiseModel::Dfn3);
+            let request = self
+                .settings
+                .backend
+                .clone()
+                .unwrap_or_else(|| "auto".to_owned());
+            let _ = self.select_backend(&request);
+        }
+        if let Some(store) = self.profile_store.as_ref() {
+            // Refresh what is stored (a DFN3 boot never delivered it) without applying it twice.
+            let apply = self.isolation_applies();
+            if !apply {
+                self.voice.load_and_apply(
+                    &mut self.supervisor,
+                    store,
+                    false,
+                    self.settings.voice_isolation_intensity,
+                );
+            }
+        }
+        bump_linux_shared_state_generation();
+        persisted
     }
 
     /// Where `settings.json` is persisted (builder form, for daemons built `with_supervisor`).
@@ -254,10 +319,11 @@ impl ServiceDaemon {
     /// (the file is kept) and the audio stays neutral; the reason is exposed in the status.
     pub fn attach_profile_store(&mut self, store: ProfileStore) {
         self.voice = VoiceState::default();
+        let apply = self.isolation_applies();
         self.voice.load_and_apply(
             &mut self.supervisor,
             &store,
-            self.settings.voice_isolation_enabled,
+            apply,
             self.settings.voice_isolation_intensity,
         );
         match self
@@ -379,7 +445,7 @@ impl ServiceDaemon {
     /// After a backend swap the supervisor only carries over the profile it had applied. Retry the
     /// stored one (a previous backend may have rejected it) and refresh the diagnostic.
     fn reapply_stored_profile(&mut self) {
-        if !self.settings.voice_isolation_enabled {
+        if !self.isolation_applies() {
             let _ = self.supervisor.apply_voice_conditioning(None);
             self.voice.applied = None;
             return;
@@ -394,6 +460,9 @@ impl ServiceDaemon {
 
     /// Resolves and installs a backend by name, then retries the stored voice profile on it.
     pub fn select_backend(&mut self, request: &str) -> BackendResolutionInfo {
+        let intensity = self
+            .isolation_applies()
+            .then_some(self.settings.voice_isolation_intensity);
         select_backend_and_reapply(
             &mut self.supervisor,
             request,
@@ -401,9 +470,7 @@ impl ServiceDaemon {
             self.repo_root.as_deref(),
             self.profile_store.as_ref(),
             &mut self.voice,
-            self.settings
-                .voice_isolation_enabled
-                .then_some(self.settings.voice_isolation_intensity),
+            intensity,
         )
     }
 
@@ -595,6 +662,14 @@ impl ServiceDaemon {
                         "voice_isolation_intensity": self.settings.voice_isolation_intensity,
                         "voice_leveler": self.settings.voice_leveler,
                         "voice_leveler_intensity": self.settings.voice_leveler,
+                        // Additive (beta.4): the selected neural model ("isolation-v7" or
+                        // "dfn3"), the models this build offers, and whether the stored voice
+                        // profile is used for its EQ only (DeepFilterNet3: no isolation).
+                        "noise_model": self.settings.noise_model.as_str(),
+                        "noise_models_available": available_noise_models(),
+                        "voice_isolation_available": self.settings.noise_model.isolates_voice(),
+                        "voice_profile_eq_only": !self.settings.noise_model.isolates_voice()
+                            && self.voice.stored_id.is_some(),
                     }),
                 )
             }
@@ -613,6 +688,9 @@ impl ServiceDaemon {
             IpcCommand::SetBackend(payload) => {
                 let req_name = payload.as_str();
                 log_info!("DAEMON_IPC", "SetBackend requested: '{req_name}'");
+                let intensity = self
+                    .isolation_applies()
+                    .then_some(self.settings.voice_isolation_intensity);
                 let info = select_backend_and_reapply(
                     &mut self.supervisor,
                     req_name,
@@ -620,9 +698,7 @@ impl ServiceDaemon {
                     self.repo_root.as_deref(),
                     self.profile_store.as_ref(),
                     &mut self.voice,
-                    self.settings
-                        .voice_isolation_enabled
-                        .then_some(self.settings.voice_isolation_intensity),
+                    intensity,
                 );
                 log_info!(
                     "DAEMON_IPC",
@@ -900,7 +976,7 @@ impl ServiceDaemon {
                 self.settings.voice_isolation_enabled = enabled;
                 let persisted =
                     settings::persist_settings(&self.settings, self.settings_path.as_deref());
-                if enabled {
+                if self.isolation_applies() {
                     self.reapply_stored_profile();
                 } else {
                     let _ = self.supervisor.apply_voice_conditioning(None);
@@ -926,7 +1002,7 @@ impl ServiceDaemon {
                 self.settings.voice_isolation_intensity = clamped;
                 let persisted =
                     settings::persist_settings(&self.settings, self.settings_path.as_deref());
-                if self.settings.voice_isolation_enabled {
+                if self.isolation_applies() {
                     self.reapply_stored_profile();
                 }
                 bump_linux_shared_state_generation();
@@ -955,6 +1031,38 @@ impl ServiceDaemon {
                         "voice_leveler": clamped,
                         "voice_leveler_intensity": clamped,
                         "success": true,
+                        "persisted": persisted,
+                    }),
+                )
+            }
+            IpcCommand::SetNoiseModel { model } => {
+                let Some(parsed) = settings::NoiseModel::parse(model) else {
+                    return IpcResponse::invalid_command(
+                        "set-noise-model-resp",
+                        "Unknown noise model (expected isolation-v7 or dfn3)",
+                    );
+                };
+                if parsed == settings::NoiseModel::Dfn3
+                    && self.settings.noise_model != parsed
+                    && !dfn3_available()
+                {
+                    return IpcResponse::error(
+                        "set-noise-model-resp",
+                        IpcStatus::InternalError,
+                        "MODEL_NOT_FOUND",
+                        "DeepFilterNet3 model files (models/stateful) not found",
+                    );
+                }
+                log_info!("DAEMON_IPC", "SetNoiseModel received: {}", parsed.as_str());
+                let persisted = self.set_noise_model(parsed);
+                IpcResponse::success(
+                    "set-noise-model-resp",
+                    json!({
+                        "success": true,
+                        "noise_model": parsed.as_str(),
+                        "isolation_model_variant": self.supervisor.active_isolation_variant(),
+                        "active_backend": self.supervisor.active_backend_name(),
+                        "is_voice_profile_active": self.supervisor.active_conditioning_id().is_some(),
                         "persisted": persisted,
                     }),
                 )
@@ -1023,15 +1131,19 @@ impl ServiceDaemon {
         let conditioning =
             VoiceConditioning::from_profile(profile, self.settings.voice_isolation_intensity)
                 .map_err(|_| ApplyError::NotApplicable)?;
-        if self
-            .supervisor
-            .apply_voice_conditioning(Some(&conditioning))
-            .is_err()
-        {
-            return Err(ApplyError::NotApplicable);
+        // With the original DeepFilterNet3 the profile is only stored (its EQ is used by the
+        // virtual-mic filter): the backend has no speaker inputs and is never asked to take it.
+        if self.settings.noise_model.isolates_voice() {
+            if self
+                .supervisor
+                .apply_voice_conditioning(Some(&conditioning))
+                .is_err()
+            {
+                return Err(ApplyError::NotApplicable);
+            }
+            self.voice.applied = Some(conditioning);
         }
-        self.voice.applied = Some(conditioning);
-        if !self.settings.voice_isolation_enabled {
+        if !self.isolation_applies() {
             let _ = self.supervisor.apply_voice_conditioning(None);
             self.voice.applied = None;
         }

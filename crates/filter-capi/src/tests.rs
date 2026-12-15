@@ -1221,3 +1221,352 @@ fn reset_zeroes_the_standby_engine_as_well() {
     assert_eq!(active.load(Ordering::Relaxed), 1);
     assert_eq!(standby.load(Ordering::Relaxed), 1);
 }
+
+// ------------------------------------------------------- DeepFilterNet3 (noise model) ------
+
+fn flat_eq(db: f32) -> BandGains {
+    BandGains::from_array([db; realtime_noise_model::NUM_ERB_BANDS]).expect("eq")
+}
+
+fn max_step(samples: &[f32]) -> f32 {
+    samples
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+/// The `dfn3` model runs without any voice profile: the original DeepFilterNet3 processes the
+/// hops (30 ms of latency, no speaker conditioning) and its output is finite and non-trivial.
+#[test]
+fn dfn3_runs_without_a_voice_profile() {
+    let _env = EnvGuard::new();
+    let mut filter = ClearcoreFilter::new(&repo_root(), None).expect("filter");
+    assert!(filter.dfn3_loaded(), "models/stateful is in the repository");
+    let chain = filter.algorithmic_latency_samples() - ALGORITHM_LATENCY_SAMPLES;
+    filter.set_noise_model(NoiseModel::Dfn3).expect("dfn3");
+    assert_eq!(filter.route(), Route::Dfn3);
+    let out = run(&mut filter, 0..120);
+    assert!(out.iter().all(|s| s.is_finite()));
+    assert!(energy(&out[60 * 480..]) > 1e-6, "speech-like input passes");
+    assert_eq!(filter.algorithmic_latency_samples(), 1_440 + chain);
+    let status: serde_json::Value = serde_json::from_str(&filter.status_json()).expect("json");
+    assert_eq!(status["model"], "deepfilternet3");
+    assert_eq!(status["noise_model"], "dfn3");
+    assert_eq!(status["dfn3_loaded"], true);
+    assert_eq!(status["speaker_conditioning"], false);
+    assert_eq!(status["profile_id"], serde_json::Value::Null);
+    assert_eq!(status["backend"], "ort:CPU");
+}
+
+/// In `dfn3` mode a v7 profile only sets the EQ: no v7, no speaker conditioning, and the EQ
+/// changes the output by its gain.
+#[test]
+fn dfn3_uses_the_voice_profile_only_for_the_eq() {
+    let _env = EnvGuard::new();
+    let mut plain = ClearcoreFilter::new(&repo_root(), None).expect("filter");
+    plain.set_noise_model(NoiseModel::Dfn3).expect("dfn3");
+    let reference = run(&mut plain, 0..80);
+
+    let mut filter = ClearcoreFilter::new(&repo_root(), None).expect("filter");
+    filter.set_noise_model(NoiseModel::Dfn3).expect("dfn3");
+    let profile =
+        StoredProfile::from_json(&v7_profile_json(Some(flat_eq(6.0)))).expect("v7 profile");
+    assert_eq!(
+        filter.apply_profile(&profile, 100),
+        Ok(ProfileOutcome::Applied)
+    );
+    assert!(!filter.v7_active(), "no isolation in dfn3 mode");
+    assert!(!filter.core().speaker_active());
+    assert!(filter.eq_active());
+    let status: serde_json::Value = serde_json::from_str(&filter.status_json()).expect("json");
+    assert_eq!(status["model"], "deepfilternet3");
+    assert_eq!(status["speaker_conditioning"], false);
+    assert_eq!(status["eq"], true);
+    assert_eq!(status["profile_id"], "spk-v7");
+    let boosted = run(&mut filter, 0..80);
+    // +6 dB flat EQ on the enhanced spectrum: about twice the amplitude of the plain output.
+    let ratio = (energy(&boosted[40 * 480..]) / energy(&reference[40 * 480..])).sqrt();
+    assert!((1.7..2.3).contains(&ratio), "EQ gain ratio {ratio}");
+
+    // A profile without v7 tokens (refused for isolation) still gives its EQ here.
+    assert_eq!(
+        filter.apply_profile(&v2_profile(3, Some(flat_eq(-3.0))), 100),
+        Ok(ProfileOutcome::Applied)
+    );
+    assert!(filter.eq_active());
+    filter.clear_profile().expect("clear");
+    assert!(!filter.eq_active());
+}
+
+/// Energy of each `win`-hop window starting at every hop of `range` (output of 480-sample hops).
+fn window_energy(samples: &[f32], hop: usize, win: usize) -> f64 {
+    samples[hop * 480..(hop + win) * 480]
+        .iter()
+        .map(|v| f64::from(*v).powi(2))
+        .sum()
+}
+
+/// Runs `hops` through `filter`, calling `at(i, filter)` before hop `i`.
+fn run_hops(
+    filter: &mut ClearcoreFilter,
+    hops: &[[f32; 480]],
+    mut at: impl FnMut(usize, &mut ClearcoreFilter),
+) -> Vec<f32> {
+    let mut out = Vec::with_capacity(hops.len() * 480);
+    for (i, hop) in hops.iter().enumerate() {
+        at(i, filter);
+        out.extend_from_slice(&filter.process(hop).expect("hop"));
+    }
+    out
+}
+
+/// A dfn3 filter with `profile` applied (EQ only), as after a switch to dfn3.
+fn dfn3_filter(profile: &StoredProfile) -> ClearcoreFilter {
+    let mut filter = ClearcoreFilter::new(&repo_root(), None).expect("filter");
+    filter.set_noise_model(NoiseModel::Dfn3).expect("dfn3");
+    assert_eq!(
+        filter.apply_profile(profile, 100),
+        Ok(ProfileOutcome::Applied)
+    );
+    assert_eq!(filter.route(), Route::Dfn3);
+    filter
+}
+
+/// Checks a switch at hop `at` into `target` against the two models run alone: `from` (the
+/// model heard before) and `to` (the entered model started fresh at `at`). No 30 ms window may
+/// lose more than 6 dB against the model that should be heard there: `from` until the
+/// cross-fade hop, `to` after it, the quieter of the two across it. That catches an energy hole
+/// (the old switch made the entered model audible at once: ~230 ms of near silence entering
+/// the v7, ~30 ms entering the dfn3). No sample step may exceed the models' own either.
+fn assert_no_hole(out: &[f32], from: &[f32], to: &[f32], at: usize, target: Route, label: &str) {
+    const WIN: usize = 3;
+    let fade = at + warmup_hops(target) as usize;
+    let end = fade + 12;
+    for hop in at.saturating_sub(3)..end {
+        let reference = if hop + WIN <= fade {
+            window_energy(from, hop, WIN)
+        } else if hop > fade {
+            window_energy(to, hop, WIN)
+        } else {
+            window_energy(from, hop, WIN).min(window_energy(to, hop, WIN))
+        };
+        let got = window_energy(out, hop, WIN);
+        assert!(
+            got >= 0.25 * reference,
+            "{label}: energy hole at hop {hop}: {got:.5} vs reference {reference:.5}"
+        );
+    }
+    let own = max_step(from).max(max_step(to));
+    let region = &out[at.saturating_sub(1) * 480..end * 480];
+    assert!(
+        max_step(region) <= own * 1.05,
+        "{label}: step {} above the models' own {own}",
+        max_step(region)
+    );
+}
+
+/// Switching models while audio flows, in both directions (v7 isolation → dfn3 at hop 100,
+/// dfn3 → v7 at hop 200): the entered model warms up in parallel while the previous one is
+/// still heard, then one hop cross-fades. No energy hole and no step against the models run
+/// alone; every hop finite and bounded; the reported latency follows the audible model.
+#[test]
+fn switching_the_model_while_processing_is_seamless() {
+    let _env = EnvGuard::new();
+    let profile = StoredProfile::from_json(&v7_profile_json(None)).expect("v7 profile");
+    let hops = v7_input_hops(320);
+    // References: each model run alone, started where the switch enters it (a recurrent model
+    // started at another point of the stream settles on another output level for seconds, so
+    // "the model run alone from hop 0" is not what any switch can reach).
+    let ref_v7 = run_hops(&mut v7_filter(&profile), &hops, |_, _| {});
+    let ref_dfn3 = run_hops(&mut dfn3_filter(&profile), &hops, |i, f| {
+        if i == 100 {
+            f.reset_stream().expect("reset");
+        }
+    });
+    let ref_v7_late = run_hops(&mut v7_filter(&profile), &hops, |i, f| {
+        if i == 200 {
+            f.reset_stream().expect("reset");
+        }
+    });
+
+    let mut filter = v7_filter(&profile);
+    let chain = filter.algorithmic_latency_samples() - V7_LATENCY_SAMPLES;
+    let warm_dfn3 = warmup_hops(Route::Dfn3) as usize;
+    let warm_v7 = warmup_hops(Route::V7) as usize;
+    let out = run_hops(&mut filter, &hops, |i, filter| {
+        if i == 100 {
+            filter.set_noise_model(NoiseModel::Dfn3).expect("dfn3");
+            assert_eq!(
+                filter.apply_profile(&profile, 100),
+                Ok(ProfileOutcome::Applied)
+            );
+            assert_eq!(filter.route(), Route::Dfn3);
+        }
+        if i == 101 {
+            assert!(filter.in_transition());
+            assert_eq!(filter.audible_route(), Route::V7);
+            assert_eq!(filter.algorithmic_latency_samples(), 11_520 + chain);
+        }
+        if i == 101 + warm_dfn3 {
+            assert!(!filter.in_transition());
+            assert_eq!(filter.algorithmic_latency_samples(), 1_440 + chain);
+        }
+        if i == 200 {
+            filter.set_noise_model(NoiseModel::IsolationV7).expect("v7");
+            assert_eq!(
+                filter.apply_profile(&profile, 100),
+                Ok(ProfileOutcome::Applied)
+            );
+            assert_eq!(filter.route(), Route::V7);
+        }
+        if i == 201 {
+            assert_eq!(filter.audible_route(), Route::Dfn3);
+        }
+        if i == 201 + warm_v7 {
+            assert!(!filter.in_transition());
+            assert_eq!(filter.algorithmic_latency_samples(), 11_520 + chain);
+        }
+    });
+    assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+    // Until the cross-fade hop the previous model is heard unchanged (the v7 ran from the start,
+    // exactly as alone).
+    assert_eq!(
+        &out[100 * 480..(100 + warm_dfn3) * 480],
+        &ref_v7[100 * 480..(100 + warm_dfn3) * 480]
+    );
+    // The dfn3 heard during the v7 warm-up has the level of the dfn3 run alone from hop 100
+    // (not sample exact: the studio chain saw the v7 output before).
+    let energy = |x: &[f32]| x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+    let ratio = energy(&out[200 * 480..(200 + warm_v7) * 480])
+        / energy(&ref_dfn3[200 * 480..(200 + warm_v7) * 480]);
+    assert!(
+        (0.5..=2.0).contains(&ratio),
+        "dfn3 level during the v7 warm-up: {ratio}"
+    );
+    assert_no_hole(&out, &ref_v7, &ref_dfn3, 100, Route::Dfn3, "v7 -> dfn3");
+    assert_no_hole(&out, &ref_dfn3, &ref_v7_late, 200, Route::V7, "dfn3 -> v7");
+}
+
+/// Switching back during the warm-up cancels the switch: the model still heard never stopped,
+/// so the output is exactly the one of that model run alone.
+#[test]
+fn switching_back_during_the_warmup_cancels_the_switch() {
+    let _env = EnvGuard::new();
+    let profile = StoredProfile::from_json(&v7_profile_json(None)).expect("v7 profile");
+    let hops = v7_input_hops(160);
+    let reference = run_hops(&mut v7_filter(&profile), &hops, |_, _| {});
+    let mut filter = v7_filter(&profile);
+    let out = run_hops(&mut filter, &hops, |i, filter| {
+        if i == 100 {
+            filter.set_noise_model(NoiseModel::Dfn3).expect("dfn3");
+        }
+        if i == 102 {
+            filter.set_noise_model(NoiseModel::IsolationV7).expect("v7");
+            assert_eq!(
+                filter.apply_profile(&profile, 100),
+                Ok(ProfileOutcome::Applied)
+            );
+        }
+        if i == 103 {
+            assert!(!filter.in_transition());
+        }
+    });
+    assert_eq!(out, reference);
+}
+
+/// `reload_with` (what the helper triggers after a generation bump) follows `noise_model`: with
+/// `dfn3` the stored profile is used for its EQ even with the voice isolation off, and without a
+/// profile the filter runs neutral (rc 0). Back to `isolation-v7` the opt-in rules hold again.
+#[test]
+fn reload_follows_the_noise_model_setting() {
+    let env = EnvGuard::new();
+    let mut filter = ClearcoreFilter::new(&repo_root(), None).expect("filter");
+    let path = env.profiles_dir().join(ACTIVE_PROFILE_FILE_NAME);
+    let settings = Settings {
+        noise_model: NoiseModel::Dfn3,
+        voice_isolation_enabled: false,
+        ..Settings::default()
+    };
+    // No profile at all: dfn3 runs, nothing to apply.
+    assert_eq!(filter.reload_with(&settings), 0);
+    assert_eq!(filter.route(), Route::Dfn3);
+    assert!(run(&mut filter, 0..20).iter().all(|s| s.is_finite()));
+
+    crate::profile_v2::write_secure(&path, &v7_profile_json(Some(flat_eq(4.0)))).expect("write");
+    assert_eq!(filter.reload_with(&settings), 1);
+    assert!(filter.eq_active());
+    assert!(!filter.v7_active());
+
+    // Isolation v7 with the profile off: neutral, no EQ.
+    let v7_off = Settings {
+        noise_model: NoiseModel::IsolationV7,
+        ..settings.clone()
+    };
+    assert_eq!(filter.reload_with(&v7_off), 0);
+    assert_eq!(filter.route(), Route::V3);
+    assert!(!filter.eq_active());
+    // Isolation v7 with the profile on: the v7 isolates.
+    let v7_on = Settings {
+        voice_isolation_enabled: true,
+        ..v7_off
+    };
+    assert_eq!(filter.reload_with(&v7_on), 1);
+    assert_eq!(filter.route(), Route::V7);
+    // And dfn3 again withdraws the isolation at once.
+    assert_eq!(filter.reload_with(&settings), 1);
+    assert_eq!(filter.route(), Route::Dfn3);
+    assert!(!filter.v7_active());
+}
+
+/// A package without `models/stateful/`: `dfn3` falls back to the neutral v3 (noise reduction
+/// only, never isolation) with the profile EQ.
+#[test]
+fn dfn3_without_its_graphs_falls_back_to_the_neutral_v3() {
+    let _env = EnvGuard::new();
+    let mut filter = ClearcoreFilter::new(&repo_root(), None).expect("filter");
+    filter.disable_dfn3();
+    filter.set_noise_model(NoiseModel::Dfn3).expect("dfn3");
+    let profile =
+        StoredProfile::from_json(&v7_profile_json(Some(flat_eq(3.0)))).expect("v7 profile");
+    assert_eq!(
+        filter.apply_profile(&profile, 100),
+        Ok(ProfileOutcome::Applied)
+    );
+    assert_eq!(filter.route(), Route::V3);
+    assert!(!filter.v7_active());
+    assert!(!filter.core().speaker_active());
+    assert!(filter.eq_active());
+    assert!(run(&mut filter, 0..20).iter().all(|s| s.is_finite()));
+}
+
+/// The split reload of the C ABI (prepare without the filter, apply in memory, free) follows
+/// `settings.json` exactly like the one-shot reload, and rejects NULL.
+#[test]
+fn the_split_reload_reads_outside_and_applies_inside() {
+    let _env = EnvGuard::new();
+    let settings = Settings {
+        noise_model: NoiseModel::Dfn3,
+        ..Settings::default()
+    };
+    assert!(realtime_noise_service::settings::persist_settings(
+        &settings,
+        Some(&default_settings_path()),
+    ));
+    let filter = create_ffi();
+    assert!(!filter.is_null());
+    let prepared = clearcore_filter_reload_prepare();
+    assert!(!prepared.is_null());
+    // SAFETY: valid handles from the functions above, freed once below.
+    unsafe {
+        assert_eq!(
+            clearcore_filter_reload_apply(std::ptr::null_mut(), prepared),
+            -1
+        );
+        assert_eq!(clearcore_filter_reload_apply(filter, std::ptr::null()), -1);
+        assert_eq!(clearcore_filter_reload_apply(filter, prepared), 0);
+        assert_eq!((*filter).route(), Route::Dfn3);
+        clearcore_filter_reload_free(prepared);
+        clearcore_filter_reload_free(std::ptr::null_mut());
+        clearcore_filter_free(filter);
+    }
+}

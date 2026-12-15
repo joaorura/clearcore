@@ -1,7 +1,18 @@
 # Grafos ONNX stateful do DeepFilterNet3
 
-> **Não distribuído.** Desde a v0.1.0-beta.1 os pacotes levam só o pDFNet3 Pro (`models/pdfnet3/`). Estes
-> grafos do DFNet3 base ficam no repositório apenas para testes e desenvolvimento dos backends acelerados.
+> **Distribuído desde a v0.1.0-beta.4** como o modelo **"DeepFilterNet3 original"** (`noise_model` =
+> `dfn3` no `settings.json`, escolhido na UI): só redução de ruído, sem isolamento de voz, sem exigir
+> perfil de voz (um perfil existente define só o equalizador). Os pacotes levam os três `.onnx`, o
+> `config.ini`, este README, o `NOTICE` e os textos `LICENSE-MIT`/`LICENSE-APACHE` (`MIT OR Apache-2.0`) em `models/stateful/` e
+> `resources/models/stateful/`; os engines TensorRT (`tensorrt/`) continuam fora dos pacotes. Entre a
+> v0.1.0-beta.1 e a beta.3 os pacotes levavam só o pDFNet3 Pro.
+>
+> Quem carrega: o filtro do microfone virtual (`crates/filter-capi`, ONNX Runtime ou OpenVINO,
+> `select::resolve_dfn3`) e o daemon (`EngineSupervisor::set_base_dfn3`, ONNX Runtime), os dois pelo
+> `realtime_noise_model::dfn3_base` (busca `<dir>/stateful/` nos mesmos diretórios do pDFNet3 Pro e
+> confere o SHA-256 de cada grafo contra `APPROVED_STATEFUL_DIGESTS`). Decisão do dono do projeto em
+> 2026-12-15 (distribuir o DFN3 original ao lado do isolamento v7); a pendência de governança da
+> conversão descrita abaixo continua registrada.
 
 Entrada dos backends de aceleração (OpenVINO hoje; TensorRT, CoreML, DirectML e Vulkan planejados).
 Os três grafos são o DeepFilterNet3 do asset aprovado com os estados recorrentes e os anéis de atraso

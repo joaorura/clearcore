@@ -849,3 +849,120 @@ fn a_stored_profile_is_not_applied_at_boot_until_the_user_turns_it_on() {
     let status = send(&mut daemon, IpcCommand::GetStatus);
     assert_eq!(status.payload["active_voice_profile_id"], "spk-boot");
 }
+
+// ------------------------------------------------------- noise model (beta.4) ------
+
+/// `SetNoiseModel dfn3`: the daemon backend becomes the original `DeepFilterNet3`, the voice
+/// isolation is withdrawn, the choice is persisted, and a voice profile can still be stored
+/// (it only sets the EQ there) without being applied as isolation.
+#[test]
+fn dfn3_mode_needs_no_profile_and_stores_one_for_the_eq_only() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("profiles");
+    let settings_path = temp.path().join("settings.json");
+    let (daemon, calls) = daemon_with(&dir, true);
+    let mut daemon = daemon.with_settings_path(settings_path.clone());
+
+    let response = send(
+        &mut daemon,
+        IpcCommand::SetNoiseModel {
+            model: "dfn3".to_owned(),
+        },
+    );
+    assert_eq!(response.status, IpcStatus::Ok, "{:?}", response.payload);
+    assert_eq!(response.payload["noise_model"], "dfn3");
+    assert_eq!(response.payload["persisted"], true);
+    assert_eq!(
+        response.payload["isolation_model_variant"],
+        "deepfilternet3"
+    );
+    let saved = std::fs::read_to_string(&settings_path).expect("settings.json");
+    assert!(saved.contains(r#""noise_model": "dfn3""#), "{saved}");
+
+    // No profile at all: the model runs (a backend is installed), nothing is required.
+    let status = send(&mut daemon, IpcCommand::GetStatus).payload;
+    assert_eq!(status["noise_model"], "dfn3");
+    assert_eq!(status["voice_isolation_available"], false);
+    assert_eq!(
+        status["noise_models_available"],
+        serde_json::json!(["isolation-v7", "dfn3"])
+    );
+    assert_eq!(status["isolation_model"], "deepfilternet3");
+    assert_eq!(status["active_backend"], "ort");
+    assert_eq!(status["has_voice_profile"], false);
+    assert_eq!(status["voice_profile_eq_only"], false);
+
+    // A profile is accepted and stored, never delivered to the backend as isolation.
+    calls.lock().unwrap().clear();
+    let (_, response) = set_profile(&mut daemon, &profile_json("spk-eq"));
+    assert_eq!(response.status, IpcStatus::Ok, "{:?}", response.payload);
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "the fake backend was replaced"
+    );
+    let status = send(&mut daemon, IpcCommand::GetStatus).payload;
+    assert_eq!(status["stored_voice_profile_id"], "spk-eq");
+    assert_eq!(status["is_voice_profile_active"], false);
+    assert_eq!(status["voice_profile_eq_only"], true);
+    assert!(dir.join(ACTIVE_PROFILE_FILE_NAME).is_file());
+
+    // Turning the isolation on is remembered for the v7 but changes nothing in dfn3 mode.
+    let response = send(&mut daemon, IpcCommand::SetVoiceIsolation { enabled: true });
+    assert_eq!(response.payload["is_voice_profile_active"], false);
+
+    // Back to the isolation model.
+    let response = send(
+        &mut daemon,
+        IpcCommand::SetNoiseModel {
+            model: "isolation-v7".to_owned(),
+        },
+    );
+    assert_eq!(response.payload["noise_model"], "isolation-v7");
+    let status = send(&mut daemon, IpcCommand::GetStatus).payload;
+    assert_eq!(status["noise_model"], "isolation-v7");
+    assert_eq!(status["voice_isolation_available"], true);
+    assert_eq!(status["voice_profile_eq_only"], false);
+    assert_ne!(status["isolation_model"], "deepfilternet3");
+}
+
+#[test]
+fn an_unknown_noise_model_is_refused_and_nothing_changes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (mut daemon, _) = daemon_with(&temp.path().join("profiles"), true);
+    let response = send(
+        &mut daemon,
+        IpcCommand::SetNoiseModel {
+            model: "rnnoise".to_owned(),
+        },
+    );
+    assert_eq!(response.status, IpcStatus::InvalidCommand);
+    let status = send(&mut daemon, IpcCommand::GetStatus).payload;
+    assert_eq!(status["noise_model"], "isolation-v7");
+    assert_eq!(status["active_backend"], "fake");
+}
+
+/// A boot with `noise_model: dfn3` in `settings.json` installs the `DeepFilterNet3` and leaves a
+/// stored profile unapplied (status `stored`, EQ only), whatever `voice_isolation_enabled` says.
+#[test]
+fn a_dfn3_boot_installs_the_deepfilternet3_and_does_not_apply_the_profile() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("profiles");
+    let store = ProfileStore::new(&dir);
+    store
+        .save_active_v2(&test_profile("spk-boot", "Ana"))
+        .expect("save");
+    let settings = realtime_noise_service::settings::Settings {
+        noise_model: realtime_noise_service::settings::NoiseModel::Dfn3,
+        voice_isolation_enabled: true,
+        ..realtime_noise_service::settings::Settings::default()
+    };
+    let mut daemon = ServiceDaemon::with_settings(settings, None);
+    daemon.attach_profile_store(store);
+    assert!(!daemon.isolation_applies());
+    let status = send(&mut daemon, IpcCommand::GetStatus).payload;
+    assert_eq!(status["noise_model"], "dfn3");
+    assert_eq!(status["isolation_model_variant"], "deepfilternet3");
+    assert_eq!(status["voice_profile_state"], "stored");
+    assert_eq!(status["voice_profile_eq_only"], true);
+    assert_eq!(status["is_voice_profile_active"], false);
+}

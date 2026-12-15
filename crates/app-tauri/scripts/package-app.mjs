@@ -212,8 +212,11 @@ if (embedsOpenVino(platform, arch)) {
 //   likewise, SHA-256 pinned in the same file.
 // - governance/model-assets/ (provenance and license records of the DeepFilterNet3 weights the
 //   pDFNet3 Pro derives from) into bundle root and resources.
-// The base DeepFilterNet3 (models/stateful/, its TensorRT engines and vendor/approved/) is NOT
-// shipped: it stays in the repository for tests and development only.
+// - models/stateful/{enc,erb_dec,df_dec}.onnx + config.ini (the original DeepFilterNet3, the
+//   "dfn3" noise model since beta.4: noise reduction only) into resources/models/stateful/ and
+//   bundle root models/stateful/, with README.md, NOTICE, LICENSE-MIT and LICENSE-APACHE.
+//   Mandatory; the three graphs are SHA-256 verified like the archives above (pins: APPROVED_STATEFUL_DIGESTS in
+//   crates/model/src/ort_backend.rs). Its TensorRT engines and vendor/approved/ are NOT shipped.
 console.log('🧠 Bundling the pDFNet3 Pro isolation model and the enrollment model...');
 
 // Mirrors PDFNET3_PRO_V3_FULL_SHA256, PDFNET3_PRO_V7_SHA256 and ENROLLMENT_V3_SHA256 in
@@ -246,6 +249,43 @@ for (const dest of [path.join(resourcesDir, 'models', 'pdfnet3'), path.join(bund
   }
 }
 console.log('✓ Bundled models/pdfnet3 (pDFNet3 Pro v3 full + v7, SHA-256 verified) into resources/models/pdfnet3 and bundle root');
+
+// Mirrors APPROVED_STATEFUL_DIGESTS (crates/model/src/ort_backend.rs) and models/stateful/README.md.
+const DFN3_STATEFUL = {
+  'enc.onnx': 'b144f14c9daa1adac96fc4a055abd92c052bd09907f07b7f22c8a42e4f72ce15',
+  'erb_dec.onnx': 'fca0f1a8eadb80aae276574c91508b14e7007b4b4845de57bb75d9192b041a49',
+  'df_dec.onnx': '26470a38540042085608fc4d57beb6bd02152706bdcfbd583fe292d7e9874181',
+};
+// Copied but not hashed: text files a Windows checkout could rewrite with CRLF
+// (.gitattributes keeps them -text; the runtime only reads the three graphs).
+const DFN3_TEXT_FILES = ['config.ini', 'README.md', 'NOTICE', 'LICENSE-MIT', 'LICENSE-APACHE'];
+for (const file of ['config.ini', 'NOTICE', 'LICENSE-MIT', 'LICENSE-APACHE']) {
+  if (!fs.existsSync(path.join(repoRoot, 'models', 'stateful', file))) {
+    console.error(`❌ Missing DeepFilterNet3 file: models/stateful/${file}`);
+    process.exit(1);
+  }
+}
+const statefulSrc = path.join(repoRoot, 'models', 'stateful');
+for (const [file, expected] of Object.entries(DFN3_STATEFUL)) {
+  const source = path.join(statefulSrc, file);
+  if (!fs.existsSync(source)) {
+    console.error(`❌ Missing DeepFilterNet3 file: ${source}`);
+    process.exit(1);
+  }
+  const actual = createHash('sha256').update(fs.readFileSync(source)).digest('hex');
+  if (actual !== expected) {
+    console.error(`❌ DeepFilterNet3 ${file} has SHA-256 ${actual}, expected ${expected}`);
+    process.exit(1);
+  }
+}
+for (const dest of [path.join(resourcesDir, 'models', 'stateful'), path.join(bundleDir, 'models', 'stateful')]) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const file of [...Object.keys(DFN3_STATEFUL), ...DFN3_TEXT_FILES]) {
+    const source = path.join(statefulSrc, file);
+    if (fs.existsSync(source)) fs.copyFileSync(source, path.join(dest, file));
+  }
+}
+console.log('✓ Bundled models/stateful (original DeepFilterNet3, SHA-256 verified) into resources/models/stateful and bundle root');
 
 const modelsEnrollmentSrc = path.join(repoRoot, 'models', 'enrollment');
 const enrollmentModel = path.join(modelsEnrollmentSrc, 'enrollment.onnx');

@@ -10,7 +10,7 @@ First-party realtime noise-suppression virtual microphone powered by DeepFilterN
   `winget install joaorura.Clearcore`
 - **Ubuntu / Debian (APT):**
   - *Method 1 (Official One-Liner - Recommended):*  
-    `curl -fsSL https://github.com/joaorura/clearcore/releases/download/v0.1.0-beta.3/Clearcore-0.1.0-beta.3_amd64.deb -o /tmp/clearcore.deb && sudo apt install -y /tmp/clearcore.deb && rm /tmp/clearcore.deb`
+    `curl -fsSL https://github.com/joaorura/clearcore/releases/download/v0.1.0-beta.4/Clearcore-0.1.0-beta.4_amd64.deb -o /tmp/clearcore.deb && sudo apt install -y /tmp/clearcore.deb && rm /tmp/clearcore.deb`
   - *Method 2 (Modular GitHub Pages APT - Solution A):*  
     `echo "deb [trusted=yes] https://joaorura.github.io/clearcore/apt stable main" | sudo tee /etc/apt/sources.list.d/clearcore.list && sudo apt update && sudo apt install -y clearcore`
 
@@ -63,8 +63,12 @@ ONE manifest export, `pdfnet3-pro-v3-full-stateful-asset-v1.tar.gz`, loaded by t
 (`pdfnet3_bundle::load_isolation_archive`, tract or OpenVINO) and by the virtual-mic filter (ONNX Runtime
 or OpenVINO) with no environment variable; its SHA-256 (and the enrollment v3 one) is pinned in
 `crates/model/src/pdfnet3_bundle.rs`. If the archive is missing or tampered there is no fallback: no backend,
-`isolation_model: "none"` and a fixed `isolation_model_error` (`MODEL_*`). The base DFNet3
-(`models/stateful/`, `vendor/approved/`) stays in the repository for tests only and is not packaged.
+`isolation_model: "none"` and a fixed `isolation_model_error` (`MODEL_*`). Since beta.4 the
+original DeepFilterNet3 (`models/stateful/`, three SHA-256-pinned stateful graphs + `NOTICE`) is
+packaged as the second, user-selectable model (`settings.json` `noise_model`: `isolation-v7` default |
+`dfn3`; IPC `SetNoiseModel`; UI card "Modelo de IA"): noise reduction only, no voice isolation, no
+enrollment needed, a stored profile only sets the EQ. It is never a silent fallback of the isolation
+model. `vendor/approved/` and the TensorRT engines stay out of the packages.
 `models/enrollment/enrollment.onnx` is the enrollment v3 model (SHA-256 `82a292b9…`) whose embedding
 conditions this model. The voice profile is OFF by default (`settings.json` `voice_isolation_enabled:
 false`, v1 files ignored): a stored profile is applied only after the user turns it on. Generating a

@@ -140,6 +140,13 @@ pub enum IpcCommand {
     SetVoiceLeveler {
         intensity: u8,
     },
+    /// Selects the neural model of the virtual microphone: `"isolation-v7"` (voice isolation,
+    /// pDFNet3 Pro v7) or `"dfn3"` (the original `DeepFilterNet3`, noise reduction only).
+    /// Persisted in `settings.json`; the virtual-mic filter switches on the next hop boundary.
+    #[serde(alias = "set_noise_model")]
+    SetNoiseModel {
+        model: String,
+    },
 }
 
 impl IpcCommand {
@@ -247,6 +254,10 @@ impl std::fmt::Debug for IpcCommand {
             Self::SetVoiceLeveler { intensity } => f
                 .debug_struct("SetVoiceLeveler")
                 .field("intensity", intensity)
+                .finish(),
+            Self::SetNoiseModel { model } => f
+                .debug_struct("SetNoiseModel")
+                .field("model", model)
                 .finish(),
         }
     }

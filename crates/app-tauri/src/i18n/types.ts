@@ -198,11 +198,25 @@ export interface Translations {
     recheckBtn: string;
     refreshingBtn: string;
   };
+  noiseModel: {
+    title: string;
+    description: string;
+    groupAria: string;
+    isolationLabel: string;
+    isolationDescription: string;
+    dfn3Label: string;
+    dfn3Description: string;
+    switching: string;
+    switchedFeedback: string;
+    switchFailed: string;
+    serviceOffline: string;
+  };
   voiceProfile: {
     title: string;
     badge: string;
     description: string;
     isolationSwitch: string;
+    dfn3EqOnlyNotice: string;
     isolationEnabled: string;
     isolationDisabled: string;
     isolationToggling: string;

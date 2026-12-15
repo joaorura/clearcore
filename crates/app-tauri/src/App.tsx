@@ -5,6 +5,7 @@ import { HardwareAcceleratorCard } from './HardwareAcceleratorCard';
 import { VoiceProfileCard } from './VoiceProfileCard';
 import { StudioDspCard } from './StudioDspCard';
 import { NoiseSuppressionSlider } from './NoiseSuppressionSlider';
+import { NoiseModelCard } from './NoiseModelCard';
 import { UpdateBanner } from './UpdateBanner';
 import { useI18n } from './i18n';
 import { invokeBridge } from './bridge';
@@ -549,8 +550,17 @@ export const App: React.FC = () => {
         />
       </div>
 
+      {/* Modelo de IA: isolamento de voz v7 ou DeepFilterNet3 original */}
+      <NoiseModelCard
+        reportedModel={status?.noise_model}
+        availableModels={status?.noise_models_available}
+        serviceRunning={isServiceRunning}
+        onChanged={(model) => setStatus((prev) => (prev ? { ...prev, noise_model: model } : prev))}
+      />
+
       {/* Perfil de Voz do Usuário & Isolamento Vocal */}
       <VoiceProfileCard
+        noiseModel={status?.noise_model}
         selectedInputId={selectedDeviceId}
         virtualMicPresent={Boolean(virtualMic?.present)}
         inputDevices={inputDevices}

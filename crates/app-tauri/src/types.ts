@@ -1,5 +1,24 @@
 export type DenoiseMode = 'Active' | 'Bypass' | 'Mute';
 
+/**
+ * Neural model of the virtual microphone: `isolation-v7` (voice isolation, pDFNet3 Pro v7, uses
+ * the voice profile) or `dfn3` (the original DeepFilterNet3, noise reduction only; the voice
+ * profile is optional and only sets the EQ).
+ */
+export type NoiseModel = 'isolation-v7' | 'dfn3';
+
+export const NOISE_MODELS: readonly NoiseModel[] = ['isolation-v7', 'dfn3'];
+
+export function isNoiseModel(value: unknown): value is NoiseModel {
+  return typeof value === 'string' && (NOISE_MODELS as readonly string[]).includes(value);
+}
+
+export interface SetNoiseModelResult {
+  success: boolean;
+  noise_model?: NoiseModel;
+  error?: string | null;
+}
+
 export interface EngineStatus {
   state: string;
   is_terminal: boolean;
@@ -11,6 +30,14 @@ export interface EngineStatus {
   voice_leveler?: number;
   voice_leveler_intensity?: number;
   voice_isolation_intensity?: number;
+  /** Selected neural model (service-reported, beta.4+). */
+  noise_model?: NoiseModel;
+  /** Models this installation can run (`dfn3` only when models/stateful is installed). */
+  noise_models_available?: string[];
+  /** False with `dfn3`: the voice isolation is not available in that model. */
+  voice_isolation_available?: boolean;
+  /** A stored voice profile is used for its EQ only (`dfn3`). */
+  voice_profile_eq_only?: boolean;
   /** Enrollment jobs running in the daemon right now; absent or empty when none. */
   active_enrollment_jobs?: ActiveEnrollmentJobWire[];
 }

@@ -12,9 +12,9 @@ use realtime_noise_model::pdfnet3_bundle::{PDFNET3_PRO_V7_ASSET_ID, PDFNET3_PRO_
 use realtime_noise_model::pdfnet3_v7::{V7Asset, V7IsolationBackend};
 use realtime_noise_model::tract_graph::TractGraphSession;
 use realtime_noise_model::{
-    BackendDescriptor, CpuProfile, InferenceBackend, InferenceError, PDFNET3_DEV_ASSET_ID,
-    PDFNET3_PRO_ASSET_ID, PdfNet3DevArchive, SpeakerConditioning, StudioBackend, StudioResetHandle,
-    VoiceProfile,
+    APPROVED_ASSET_SHA256, BackendDescriptor, CpuProfile, InferenceBackend, InferenceError,
+    OrtBackend, PDFNET3_DEV_ASSET_ID, PDFNET3_PRO_ASSET_ID, PdfNet3DevArchive, SpeakerConditioning,
+    StudioBackend, StudioResetHandle, VoiceProfile,
 };
 use std::fmt;
 use std::path::Path;
@@ -101,7 +101,15 @@ pub struct EngineSupervisor {
     /// The pDFNet3 Pro v7 (isolation with a voice profile), wrapped around every isolation
     /// backend the archive builds; `None` = no v7 (the base isolation model only).
     v7_asset: Option<Arc<V7Asset>>,
+    /// The original `DeepFilterNet3` was selected (`noise_model` = `dfn3`): every backend
+    /// selection installs it (ONNX Runtime on `models/stateful/`) instead of the isolation model,
+    /// with no voice isolation.
+    base_dfn3: bool,
 }
+
+/// `GetStatus.isolation_model` / `isolation_model_variant` while the original `DeepFilterNet3`
+/// (noise reduction only) drives the live backend.
+pub const ISOLATION_MODEL_DFN3: &str = "deepfilternet3";
 
 /// Loader of the pDFNet3 stateful export, injectable for tests.
 pub type StatefulSource = Box<dyn Fn() -> Result<PdfNet3DevArchive, &'static str> + Send + Sync>;
@@ -150,7 +158,20 @@ impl EngineSupervisor {
             stateful_archive: None,
             last_resolution: None,
             v7_asset: None,
+            base_dfn3: false,
         }
+    }
+
+    /// Selects the original `DeepFilterNet3` (`true`) or the voice isolation models (`false`); it
+    /// applies from the next [`Self::select_backend`].
+    pub fn set_base_dfn3(&mut self, enabled: bool) {
+        self.base_dfn3 = enabled;
+    }
+
+    /// Whether the original `DeepFilterNet3` is the selected model.
+    #[must_use]
+    pub const fn base_dfn3(&self) -> bool {
+        self.base_dfn3
     }
 
     /// Installs (or removes) the pDFNet3 Pro v7 asset; it applies from the next backend selection.
@@ -168,6 +189,9 @@ impl EngineSupervisor {
     /// applied (intensity > 0) on a backend with the v7, else the base isolation model.
     #[must_use]
     pub fn active_isolation_variant(&self) -> &'static str {
+        if self.base_dfn3 {
+            return ISOLATION_MODEL_DFN3;
+        }
         let v7 = self.v7_asset.is_some()
             && self
                 .active_conditioning
@@ -332,6 +356,9 @@ impl EngineSupervisor {
     /// [`ISOLATION_MODEL_PDFNET3_DEV`], [`ISOLATION_MODEL_BASE`] or [`ISOLATION_MODEL_NONE`].
     #[must_use]
     pub fn isolation_model(&self) -> &'static str {
+        if self.base_dfn3 && self.backend.is_some() {
+            return ISOLATION_MODEL_DFN3;
+        }
         match self.active_backend_descriptor() {
             None => ISOLATION_MODEL_NONE,
             Some(desc)
@@ -618,6 +645,11 @@ impl EngineSupervisor {
         repo_root: Option<&Path>,
     ) -> BackendResolutionInfo {
         self.requested_backend_name = request.to_string();
+        if self.base_dfn3 {
+            let info = self.select_base_dfn3(request, model_dir);
+            self.last_resolution = Some(info.clone());
+            return info;
+        }
         // The pDFNet3 (FiLM) overrides EVERY request. The bundled Pro runs on OpenVINO (its
         // stateful export, FiLM inputs fed) when an OpenVINO backend is requested explicitly and
         // works; everything else, and every OpenVINO failure, runs the tract export on the CPU.
@@ -716,6 +748,65 @@ impl EngineSupervisor {
         self.set_backend(backend, &info.name);
         self.last_resolution = Some(info.clone());
         info
+    }
+
+    /// The original `DeepFilterNet3` on ONNX Runtime (CPU), from `model_dir` when it holds the
+    /// stateful graphs, else from the bundled `models/stateful/` (every graph SHA-256 pinned).
+    /// Without the model no backend is installed (never the isolation model in its place: the
+    /// user chose noise reduction only), the reason is in the resolution.
+    fn select_base_dfn3(
+        &mut self,
+        request: &str,
+        model_dir: Option<&Path>,
+    ) -> BackendResolutionInfo {
+        use realtime_noise_model::dfn3_base;
+        let dir = model_dir
+            .filter(|dir| dir.join(dfn3_base::DFN3_GRAPH_FILES[0]).is_file())
+            .map(Path::to_path_buf)
+            .or_else(dfn3_base::find_dfn3_dir);
+        let accelerator = is_explicit_accelerator_request(request);
+        let failure = match dir {
+            None => "models/stateful (DeepFilterNet3) not found".to_owned(),
+            Some(dir) => match OrtBackend::new(
+                &dir,
+                dfn3_base::DFN3_ASSET_ID,
+                APPROVED_ASSET_SHA256,
+                CpuProfile::Avx2Minimum,
+            ) {
+                Ok(backend) => {
+                    let info = BackendResolutionInfo {
+                        name: "ort".to_string(),
+                        runtime: "onnxruntime".to_string(),
+                        device: "CPU".to_string(),
+                        is_hardware_accelerated: false,
+                        is_fallback: accelerator,
+                        fallback_reason: accelerator.then(|| {
+                            "DeepFilterNet3 runs on the CPU (ONNX Runtime) in the service; the \
+                             virtual microphone filter follows the backend setting"
+                                .to_string()
+                        }),
+                    };
+                    self.active_conditioning = None;
+                    self.active_profile = None;
+                    self.set_backend(Box::new(backend), &info.name);
+                    return info;
+                }
+                Err(error) => format!("DeepFilterNet3 failed to load: {error}"),
+            },
+        };
+        eprintln!("{failure}");
+        self.backend = None;
+        self.active_backend_name.clear();
+        self.active_profile = None;
+        self.active_conditioning = None;
+        BackendResolutionInfo {
+            name: "none".to_string(),
+            runtime: "none".to_string(),
+            device: "none".to_string(),
+            is_hardware_accelerated: false,
+            is_fallback: true,
+            fallback_reason: Some(failure),
+        }
     }
 
     /// Production policy without its model: no backend at all (never the base `DFNet3`), the

@@ -2,7 +2,7 @@
 ; Clearcore Desktop Application - Inno Setup Script
 ; ==============================================================================
 #define MyAppName "Clearcore"
-#define MyAppVersion "0.1.0-beta.3"
+#define MyAppVersion "0.1.0-beta.4"
 #define MyAppPublisher "Clearcore Team"
 #define MyAppExeName "Clearcore.exe"
 
