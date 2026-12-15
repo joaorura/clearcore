@@ -7,6 +7,11 @@ import { logger } from './utils/logger';
 export interface NoiseModelCardProps {
   /** Model reported by the service status poll (wins over the local state when present). */
   reportedModel?: NoiseModel;
+  /**
+   * Models the service reports as installed (`GetStatus.noise_models_available`). Absent (older
+   * service or offline) means "do not restrict"; a model missing from the list is not offered.
+   */
+  availableModels?: readonly string[];
   /** The service is running (a switch is forwarded right away). */
   serviceRunning?: boolean;
   /** Called after the model changed (the parent refreshes the voice profile view). */
@@ -18,7 +23,12 @@ export interface NoiseModelCardProps {
  * original DeepFilterNet3. Persisted by the service in settings.json; the virtual-mic filter
  * switches between hops without restarting the microphone.
  */
-export const NoiseModelCard: React.FC<NoiseModelCardProps> = ({ reportedModel, serviceRunning = true, onChanged }) => {
+/** A model is offered when the service lists it, or when no list is known. */
+export function noiseModelOffered(value: NoiseModel, availableModels?: readonly string[]): boolean {
+  return !availableModels || availableModels.includes(value);
+}
+
+export const NoiseModelCard: React.FC<NoiseModelCardProps> = ({ reportedModel, availableModels, serviceRunning = true, onChanged }) => {
   const { t } = useI18n();
   const [model, setModel] = useState<NoiseModel>(reportedModel ?? 'isolation-v7');
   const [busy, setBusy] = useState(false);
@@ -76,10 +86,13 @@ export const NoiseModelCard: React.FC<NoiseModelCardProps> = ({ reportedModel, s
     }
   };
 
-  const options: { value: NoiseModel; title: string; description: string }[] = [
+  const options = ([
     { value: 'isolation-v7', title: t('noiseModel.isolationLabel'), description: t('noiseModel.isolationDescription') },
     { value: 'dfn3', title: t('noiseModel.dfn3Label'), description: t('noiseModel.dfn3Description') },
-  ];
+  ] as { value: NoiseModel; title: string; description: string }[]).filter(
+    // The selected model is always shown, so the user sees what is running.
+    (option) => option.value === model || noiseModelOffered(option.value, availableModels),
+  );
 
   return (
     <div className="card" data-testid="noise-model-card">

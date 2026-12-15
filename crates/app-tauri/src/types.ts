@@ -32,6 +32,8 @@ export interface EngineStatus {
   voice_isolation_intensity?: number;
   /** Selected neural model (service-reported, beta.4+). */
   noise_model?: NoiseModel;
+  /** Models this installation can run (`dfn3` only when models/stateful is installed). */
+  noise_models_available?: string[];
   /** False with `dfn3`: the voice isolation is not available in that model. */
   voice_isolation_available?: boolean;
   /** A stored voice profile is used for its EQ only (`dfn3`). */

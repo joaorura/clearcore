@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { NoiseModelCard } from '../NoiseModelCard';
+import { NoiseModelCard, noiseModelOffered } from '../NoiseModelCard';
 import { isolationToggleAvailable } from '../VoiceProfileCard';
 import { I18nProvider } from '../i18n';
 import { ptBR } from '../i18n/locales/pt-BR';
@@ -36,6 +36,26 @@ describe('Noise model choice (isolation v7 / DeepFilterNet3)', () => {
     );
     expect(html).toMatch(/checked="" value="dfn3"/);
     expect(html).not.toMatch(/checked="" value="isolation-v7"/);
+  });
+
+  it('offers DeepFilterNet3 only when the service reports it installed', () => {
+    expect(noiseModelOffered('dfn3', ['isolation-v7', 'dfn3'])).toBe(true);
+    expect(noiseModelOffered('dfn3', ['isolation-v7'])).toBe(false);
+    expect(noiseModelOffered('dfn3', undefined)).toBe(true);
+    const html = renderToStaticMarkup(
+      <I18nProvider>
+        <NoiseModelCard availableModels={['isolation-v7']} />
+      </I18nProvider>,
+    );
+    expect(html).toContain('noise-model-option-isolation-v7');
+    expect(html).not.toContain('noise-model-option-dfn3');
+    // The running model stays visible even if its files went missing.
+    const selected = renderToStaticMarkup(
+      <I18nProvider>
+        <NoiseModelCard reportedModel="dfn3" availableModels={['isolation-v7']} />
+      </I18nProvider>,
+    );
+    expect(selected).toContain('noise-model-option-dfn3');
   });
 
   it('turns the voice isolation toggle off only for DeepFilterNet3', () => {

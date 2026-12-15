@@ -49,7 +49,11 @@ const fn pinned_digests() -> [&'static str; 3] {
 pub fn find_dfn3_dir_in(dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter()
         .map(|dir| dir.join(DFN3_BUNDLE_DIR))
-        .find(|candidate| candidate.join(DFN3_GRAPH_FILES[0]).is_file())
+        .find(|candidate| {
+            DFN3_GRAPH_FILES
+                .iter()
+                .all(|file| candidate.join(file).is_file())
+        })
 }
 
 /// [`find_dfn3_dir_in`] over [`candidate_model_dirs`].
@@ -145,5 +149,20 @@ mod tests {
         let dirs = vec![tmp.path().to_path_buf(), repo_models()];
         let error = load_dfn3_graphs_from(&dirs).err().expect("refused");
         assert_eq!(error.code(), "MODEL_HASH_MISMATCH");
+    }
+
+    #[test]
+    fn a_directory_missing_a_graph_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stateful = tmp.path().join(DFN3_BUNDLE_DIR);
+        std::fs::create_dir_all(&stateful).unwrap();
+        std::fs::copy(
+            repo_models().join(DFN3_BUNDLE_DIR).join("enc.onnx"),
+            stateful.join("enc.onnx"),
+        )
+        .unwrap();
+        assert_eq!(find_dfn3_dir_in(&[tmp.path().to_path_buf()]), None);
+        let found = find_dfn3_dir_in(&[tmp.path().to_path_buf(), repo_models()]).unwrap();
+        assert!(found.starts_with(repo_models()));
     }
 }

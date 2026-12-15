@@ -553,6 +553,7 @@ export const App: React.FC = () => {
       {/* Modelo de IA: isolamento de voz v7 ou DeepFilterNet3 original */}
       <NoiseModelCard
         reportedModel={status?.noise_model}
+        availableModels={status?.noise_models_available}
         serviceRunning={isServiceRunning}
         onChanged={(model) => setStatus((prev) => (prev ? { ...prev, noise_model: model } : prev))}
       />

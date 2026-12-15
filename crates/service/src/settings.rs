@@ -123,10 +123,10 @@ struct SettingsFile {
     voice_isolation_intensity: u8,
     #[serde(default = "default_voice_leveler")]
     voice_leveler: u8,
-    /// Kept as text so an unknown value (a newer build) falls back to the default model instead
-    /// of discarding the whole file.
+    /// Kept as raw JSON so an unknown name (a newer build) or a value of the wrong type falls
+    /// back to the default model instead of discarding the whole file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    noise_model: Option<String>,
+    noise_model: Option<serde_json::Value>,
 }
 
 fn default_filter_intensity() -> u8 {
@@ -161,7 +161,8 @@ impl Settings {
                 voice_leveler: file.voice_leveler.min(100),
                 noise_model: file
                     .noise_model
-                    .as_deref()
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
                     .and_then(NoiseModel::parse)
                     .unwrap_or_default(),
             },
@@ -217,7 +218,9 @@ impl Settings {
             voice_isolation_enabled: self.voice_isolation_enabled,
             voice_isolation_intensity: self.voice_isolation_intensity,
             voice_leveler: self.voice_leveler,
-            noise_model: Some(self.noise_model.as_str().to_owned()),
+            noise_model: Some(serde_json::Value::String(
+                self.noise_model.as_str().to_owned(),
+            )),
         })
     }
 
@@ -392,6 +395,19 @@ mod tests {
         assert_eq!(parsed.noise_model, NoiseModel::IsolationV7);
         assert_eq!(parsed.preset, Preset::Podcast);
         assert_eq!(parsed.voice_leveler, 40);
+    }
+
+    #[test]
+    fn a_noise_model_of_the_wrong_type_keeps_the_rest_of_the_file() {
+        for value in ["7", "true", "null", r#"["dfn3"]"#, r#"{"model":"dfn3"}"#] {
+            let text = format!(
+                r#"{{"version":2,"preset":"Podcast","noise_model":{value},"voice_leveler":40}}"#
+            );
+            let parsed = Settings::parse_or_default(&text);
+            assert_eq!(parsed.noise_model, NoiseModel::IsolationV7, "{value}");
+            assert_eq!(parsed.preset, Preset::Podcast, "{value}");
+            assert_eq!(parsed.voice_leveler, 40, "{value}");
+        }
     }
 
     #[test]

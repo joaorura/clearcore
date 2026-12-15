@@ -883,6 +883,10 @@ fn dfn3_mode_needs_no_profile_and_stores_one_for_the_eq_only() {
     let status = send(&mut daemon, IpcCommand::GetStatus).payload;
     assert_eq!(status["noise_model"], "dfn3");
     assert_eq!(status["voice_isolation_available"], false);
+    assert_eq!(
+        status["noise_models_available"],
+        serde_json::json!(["isolation-v7", "dfn3"])
+    );
     assert_eq!(status["isolation_model"], "deepfilternet3");
     assert_eq!(status["active_backend"], "ort");
     assert_eq!(status["has_voice_profile"], false);

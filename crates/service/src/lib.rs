@@ -71,6 +71,21 @@ pub fn bump_linux_shared_state_generation() {
 }
 
 #[must_use]
+/// Whether the original `DeepFilterNet3` graphs (`models/stateful/`) are installed.
+fn dfn3_available() -> bool {
+    realtime_noise_model::dfn3_base::find_dfn3_dir().is_some()
+}
+
+/// The noise models this installation can run (`GetStatus.noise_models_available`): the
+/// isolation model always (it reports its own load errors), `dfn3` only when its graphs exist.
+fn available_noise_models() -> Vec<&'static str> {
+    let mut models = vec![settings::NoiseModel::IsolationV7.as_str()];
+    if dfn3_available() {
+        models.push(settings::NoiseModel::Dfn3.as_str());
+    }
+    models
+}
+
 pub fn linux_shared_state_path() -> PathBuf {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
@@ -651,7 +666,7 @@ impl ServiceDaemon {
                         // "dfn3"), the models this build offers, and whether the stored voice
                         // profile is used for its EQ only (DeepFilterNet3: no isolation).
                         "noise_model": self.settings.noise_model.as_str(),
-                        "noise_models_available": ["isolation-v7", "dfn3"],
+                        "noise_models_available": available_noise_models(),
                         "voice_isolation_available": self.settings.noise_model.isolates_voice(),
                         "voice_profile_eq_only": !self.settings.noise_model.isolates_voice()
                             && self.voice.stored_id.is_some(),
@@ -1027,6 +1042,17 @@ impl ServiceDaemon {
                         "Unknown noise model (expected isolation-v7 or dfn3)",
                     );
                 };
+                if parsed == settings::NoiseModel::Dfn3
+                    && self.settings.noise_model != parsed
+                    && !dfn3_available()
+                {
+                    return IpcResponse::error(
+                        "set-noise-model-resp",
+                        IpcStatus::InternalError,
+                        "MODEL_NOT_FOUND",
+                        "DeepFilterNet3 model files (models/stateful) not found",
+                    );
+                }
                 log_info!("DAEMON_IPC", "SetNoiseModel received: {}", parsed.as_str());
                 let persisted = self.set_noise_model(parsed);
                 IpcResponse::success(
