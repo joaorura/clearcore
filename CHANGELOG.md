@@ -18,7 +18,8 @@ ClearCore is a first-party, cross-platform realtime AI noise-suppression virtual
 - `GetStatus`: `noise_model`, `noise_models_available`, `voice_isolation_available`, `voice_profile_eq_only`; filter status JSON: `noise_model`, `dfn3_loaded`.
 
 ### Changed
-- Model switches while audio flows are seamless: the virtual-mic filter keeps both models loaded, enters the new one with a reset stream and cross-fades the first 10 ms hop. The PipeWire helper now serializes the filter between the audio thread (`trylock`; a busy hop falls back to the DSP suppressor, never blocks) and the main-thread profile reload (`neural_filter_mutex`).
+- Model switches while audio flows are seamless: the virtual-mic filter keeps both models loaded, warms the entered one up from a reset stream in parallel while the previous one is still heard (its latency + 3 hops: 270 ms into the v7, 60 ms into the DeepFilterNet3), then cross-fades one 10 ms hop (equal-power when the latencies differ). No silent hop, no step. The PipeWire helper now serializes the filter between the audio thread (`trylock`; a busy hop falls back to the DSP suppressor, never blocks) and the main thread, which reads `settings.json` and the profile outside the lock and holds it only for the in-memory swap (`clearcore_filter_reload_prepare`/`_apply`/`_free`).
+- `settings.json`: a `noise_model` of the wrong type falls back to the default model without discarding the rest of the file. `GetStatus.noise_models_available` lists `dfn3` only when `models/stateful/` is installed (the UI offers it only then).
 - Isolation model unchanged: pDFNet3 Pro v7 (A2-300k), same archive and SHA-256 as 0.1.0-beta.3.
 
 ## [0.1.0-beta.3] - 2026-12-02

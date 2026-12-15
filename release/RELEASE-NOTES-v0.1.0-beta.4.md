@@ -10,7 +10,7 @@ Agora você escolhe, no próprio app, qual modelo processa o microfone virtual: 
   - **Isolamento de voz v7** (padrão): remove o ruído e as outras vozes, mantendo só a sua. Usa o seu perfil de voz; modelo, proteção de voz e SHA-256 iguais aos da beta.3 (`b0f125d7…`).
   - **DeepFilterNet3 original**: só redução de ruído, sem isolamento de voz, com 30 ms de latência do modelo. **Não precisa de cadastro**: funciona logo depois de instalar.
 - **Perfil de voz no modo DeepFilterNet3**: é opcional. Se você já tiver um, ele passa a definir **só o equalizador** (o timbre); a chave de isolamento some do card de perfil enquanto esse modelo estiver escolhido. Cadastrar ou recadastrar a voz continua funcionando e o perfil fica guardado para quando você voltar ao isolamento.
-- **Troca sem reiniciar o microfone**: os dois modelos ficam carregados; a troca acontece no próximo bloco de 10 ms, com uma transição suave, sem estalo nem silêncio. A escolha fica salva (`noise_model` no `settings.json`) e vale nas próximas inicializações.
+- **Troca sem reiniciar o microfone**: os dois modelos ficam carregados; o modelo novo aquece em paralelo enquanto o anterior continua tocando (até ~270 ms ao entrar no isolamento) e então entra com uma transição suave de 10 ms, sem estalo nem silêncio. A escolha fica salva (`noise_model` no `settings.json`) e vale nas próximas inicializações.
 - **Mais estabilidade no Linux**: o helper do PipeWire passou a sincronizar o filtro entre a thread de áudio e a recarga do perfil, que antes podiam se cruzar.
 
 ## O que muda na prática

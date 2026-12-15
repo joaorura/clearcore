@@ -114,7 +114,8 @@ update-desktop-database /usr/share/applications 2>/dev/null || true
 - The DeepFilterNet3 mode needs no voice enrollment; an existing voice profile only sets
   the equalizer there. The choice is saved in settings.json (noise_model).
 - Switching models while the virtual microphone runs is seamless (both models stay
-  loaded, 10 ms cross-fade, no restart).
+  loaded; the new one warms up while the old one is still heard, then a 10 ms
+  cross-fade; no silence, no restart).
 - Ships models/stateful/ (DeepFilterNet3, MIT OR Apache-2.0, NOTICE included; 8.6 MB per copy,
   two copies like the pDFNet3 Pro, SHA-256 pinned).
 * Wed Dec 02 2026 João Rura <joaorura@users.noreply.github.com> - 0.1.0_beta.3-1
