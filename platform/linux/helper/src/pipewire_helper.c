@@ -866,6 +866,9 @@ static void neural_filter_init(pipewire_helper_context_t *ctx) {
     ctx->neural_set_voice_profile_fn = NULL;
     ctx->neural_clear_voice_profile_fn = NULL;
     ctx->neural_reload_active_profile_fn = NULL;
+    ctx->neural_reload_prepare_fn = NULL;
+    ctx->neural_reload_apply_fn = NULL;
+    ctx->neural_reload_free_fn = NULL;
     ctx->neural_supports_voice_profile_fn = NULL;
     ctx->neural_is_voice_profile_active_fn = NULL;
     ctx->neural_status_json_fn = NULL;
@@ -966,6 +969,17 @@ static void neural_filter_init(pipewire_helper_context_t *ctx) {
         (clearcore_clear_voice_profile_fn_t)dlsym(lib, "clearcore_filter_clear_voice_profile");
     clearcore_reload_active_profile_fn_t reload_active_profile_fn =
         (clearcore_reload_active_profile_fn_t)dlsym(lib, "clearcore_filter_reload_active_profile");
+    clearcore_reload_prepare_fn_t reload_prepare_fn =
+        (clearcore_reload_prepare_fn_t)dlsym(lib, "clearcore_filter_reload_prepare");
+    clearcore_reload_apply_fn_t reload_apply_fn =
+        (clearcore_reload_apply_fn_t)dlsym(lib, "clearcore_filter_reload_apply");
+    clearcore_reload_free_fn_t reload_free_fn =
+        (clearcore_reload_free_fn_t)dlsym(lib, "clearcore_filter_reload_free");
+    if (!reload_prepare_fn || !reload_apply_fn || !reload_free_fn) {
+        reload_prepare_fn = NULL;
+        reload_apply_fn = NULL;
+        reload_free_fn = NULL;
+    }
     clearcore_supports_voice_profile_fn_t supports_voice_profile_fn =
         (clearcore_supports_voice_profile_fn_t)dlsym(lib, "clearcore_filter_supports_voice_profile");
     clearcore_is_voice_profile_active_fn_t is_voice_profile_active_fn =
@@ -1027,6 +1041,9 @@ static void neural_filter_init(pipewire_helper_context_t *ctx) {
     ctx->neural_set_voice_profile_fn = set_voice_profile_fn;
     ctx->neural_clear_voice_profile_fn = clear_voice_profile_fn;
     ctx->neural_reload_active_profile_fn = reload_active_profile_fn;
+    ctx->neural_reload_prepare_fn = reload_prepare_fn;
+    ctx->neural_reload_apply_fn = reload_apply_fn;
+    ctx->neural_reload_free_fn = reload_free_fn;
     ctx->neural_supports_voice_profile_fn = supports_voice_profile_fn;
     ctx->neural_is_voice_profile_active_fn = is_voice_profile_active_fn;
     ctx->neural_status_json_fn = status_json_fn;
@@ -1096,6 +1113,9 @@ static void neural_filter_free(pipewire_helper_context_t *ctx) {
     ctx->neural_set_voice_profile_fn = NULL;
     ctx->neural_clear_voice_profile_fn = NULL;
     ctx->neural_reload_active_profile_fn = NULL;
+    ctx->neural_reload_prepare_fn = NULL;
+    ctx->neural_reload_apply_fn = NULL;
+    ctx->neural_reload_free_fn = NULL;
     ctx->neural_supports_voice_profile_fn = NULL;
     ctx->neural_is_voice_profile_active_fn = NULL;
     ctx->neural_status_json_fn = NULL;
@@ -1120,11 +1140,22 @@ static void profile_check_and_reload(pipewire_helper_context_t *ctx) {
     }
 
     if (ctx->neural_filter && ctx->neural_reload_active_profile_fn) {
-        /* Blocking on the main thread only; the realtime thread uses trylock and covers the
-         * few hops of a reload (or of a noise model switch) with the DSP suppressor. */
-        pthread_mutex_lock(&ctx->neural_filter_mutex);
-        int rc = ctx->neural_reload_active_profile_fn(ctx->neural_filter);
-        pthread_mutex_unlock(&ctx->neural_filter_mutex);
+        /* settings.json and the active profile are read (disk I/O, JSON, integrity check)
+         * outside the mutex; it is held only for the in-memory swap. The realtime thread uses
+         * trylock and covers a hop that collides with the swap with the DSP suppressor. Older
+         * libraries without the split fall back to the one-shot reload under the mutex. */
+        int rc;
+        if (ctx->neural_reload_prepare_fn && ctx->neural_reload_apply_fn && ctx->neural_reload_free_fn) {
+            void *prepared = ctx->neural_reload_prepare_fn();
+            pthread_mutex_lock(&ctx->neural_filter_mutex);
+            rc = ctx->neural_reload_apply_fn(ctx->neural_filter, prepared);
+            pthread_mutex_unlock(&ctx->neural_filter_mutex);
+            ctx->neural_reload_free_fn(prepared);
+        } else {
+            pthread_mutex_lock(&ctx->neural_filter_mutex);
+            rc = ctx->neural_reload_active_profile_fn(ctx->neural_filter);
+            pthread_mutex_unlock(&ctx->neural_filter_mutex);
+        }
         const char *kind = "profile";
         if (rc == 0) {
             kind = "cleared to neutral";
