@@ -50,11 +50,17 @@ sem erro.
 | `dfn3` | DeepFilterNet3 original, `<models>/stateful/` (`select::resolve_dfn3`, cada grafo com SHA-256 fixado), ONNX Runtime ou OpenVINO pelo mesmo `backend` | opcional; se existir (qualquer versão, com ou sem tokens v7) define **só o EQ**, independentemente de `voice_isolation_enabled`; nunca há condicionamento de locutor |
 
 Os dois núcleos são carregados na criação do filtro (o DFN3 custa ~8 MB de grafos), então a troca é
-uma mudança de rota no próximo hop: o daemon persiste o `settings.json` e incrementa a geração do
-estado compartilhado; o helper chama `clearcore_filter_reload_active_profile` na thread principal,
-**sob `neural_filter_mutex`** (a thread de tempo real usa `trylock`: se o filtro estiver ocupado naquele
-hop, o supressor DSP cobre o hop, sem bloquear). A rota que entra começa com o estado zerado e o primeiro
-hop é cruzado linearmente (10 ms) com a rota que sai, sem degrau na saída. Sem `models/stateful/`, o
+uma mudança de rota: o daemon persiste o `settings.json` e incrementa a geração do estado compartilhado;
+o helper lê o `settings.json` e o perfil **fora** do `neural_filter_mutex`
+(`clearcore_filter_reload_prepare`) e segura o mutex só para a troca em memória
+(`clearcore_filter_reload_apply`); a thread de tempo real usa `trylock` (se o filtro estiver ocupado
+naquele hop, o supressor DSP cobre o hop, sem bloquear). A rota que entra começa com o estado zerado e
+**aquece em paralelo** enquanto a anterior continua sendo ouvida: latência dela + 3 hops (v7: 27 hops,
+270 ms; DFN3/v3: 6 hops, 60 ms). Só então um hop (10 ms) faz o crossfade: linear entre rotas de mesma
+latência, de potência constante (seno/cosseno) entre latências diferentes, quando a linha do tempo anda
+210 ms (para trás ao entrar no v7, para a frente ao sair) sob o crossfade. Não há hop em silêncio nem
+degrau. Voltar à rota ainda ouvida durante o aquecimento cancela a troca. O status do filtro expõe
+`model_switching` e a latência reportada é a da rota ouvida. Sem `models/stateful/`, o
 `dfn3` cai no Pro v3 neutro com o EQ do perfil (redução de ruído, nunca isolamento) e o status traz
 `dfn3_loaded: false`. O `clearcore_filter_status_json` ganhou `noise_model` e `dfn3_loaded`; `model`
 vale `deepfilternet3` nessa rota.

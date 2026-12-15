@@ -70,6 +70,54 @@ pub struct ClearcoreFilter {
     /// `last_route` produced audio since the filter was created or reset (only then is there
     /// something to cross-fade from).
     last_route_live: bool,
+    /// A route change in progress: the route that was audible keeps producing the output while
+    /// the entered one warms up, then one hop cross-fades between them.
+    transition: Option<Transition>,
+}
+
+/// Route change in progress (see [`ClearcoreFilter::neural_hop`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Transition {
+    /// The route still heard during the warm-up.
+    from: Route,
+    /// Warm-up hops left before the cross-fade hop.
+    warm_left: u32,
+}
+
+/// Samples per hop.
+const HOP: u32 = 480;
+
+/// Model latency of a route, in samples.
+const fn route_latency(route: Route) -> u32 {
+    match route {
+        Route::V7 => V7_LATENCY_SAMPLES,
+        Route::V3 | Route::Dfn3 => ALGORITHM_LATENCY_SAMPLES,
+    }
+}
+
+/// Hops a freshly reset route runs before its output is trusted: its latency (FIFO, STFT
+/// window) plus a few hops for the recurrent states, the gate and the level stage to settle.
+const fn warmup_hops(route: Route) -> u32 {
+    route_latency(route).div_ceil(HOP) + 3
+}
+
+/// Cross-fades one hop from `left` to `entered` (in place in `entered`). Two routes with the
+/// same latency are time-aligned (correlated): linear weights. Different latencies make the two
+/// signals time-shifted (uncorrelated): equal-power weights, so the energy does not dip mid-hop.
+fn crossfade(left: &AudioFrame, entered: &mut AudioFrame, equal_power: bool) {
+    #[allow(clippy::cast_precision_loss)]
+    let n = entered.len() as f32;
+    for (i, (o, l)) in entered.iter_mut().zip(left.iter()).enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let w = (i as f32 + 0.5) / n;
+        let (gain_in, gain_out) = if equal_power {
+            let angle = w * std::f32::consts::FRAC_PI_2;
+            (angle.sin(), angle.cos())
+        } else {
+            (w, 1.0 - w)
+        };
+        *o = gain_in.mul_add(*o, gain_out * *l);
+    }
 }
 
 /// Which model processes a hop.
@@ -158,6 +206,7 @@ impl ClearcoreFilter {
             noise_model: NoiseModel::IsolationV7,
             last_route: Route::V3,
             last_route_live: false,
+            transition: None,
         })
     }
 
@@ -180,8 +229,9 @@ impl ClearcoreFilter {
     }
 
     /// Selects the noise model. With `dfn3` the voice isolation is withdrawn at once (neutral v3
-    /// underneath, v7 off); the profile EQ follows on the next profile (re)load. Takes effect on
-    /// the next hop, cross-faded.
+    /// underneath, v7 off); the profile EQ follows on the next profile (re)load. The next hop
+    /// starts warming up the new model while the previous one is still heard (see
+    /// [`Self::neural_hop`]).
     pub fn set_noise_model(&mut self, model: NoiseModel) -> Result<(), String> {
         if model == NoiseModel::Dfn3 && self.noise_model != NoiseModel::Dfn3 {
             self.clear_profile()?;
@@ -231,34 +281,69 @@ impl ClearcoreFilter {
         }
     }
 
-    /// One hop of the neural model, cross-fading over the hop when the route changed.
+    /// The route whose output is heard now (the previous one during a transition).
+    #[must_use]
+    pub fn audible_route(&self) -> Route {
+        self.transition.map_or_else(|| self.route(), |t| t.from)
+    }
+
+    /// Whether a route change is still warming up.
+    #[must_use]
+    pub const fn in_transition(&self) -> bool {
+        self.transition.is_some()
+    }
+
+    /// One hop of the neural model.
+    ///
+    /// On a route change (noise model switch, isolation on/off) the entered route starts from a
+    /// reset stream and runs in parallel with the one that was heard for
+    /// [`warmup_hops`] hops (its latency plus a few), whose output stays the output; then one
+    /// hop cross-fades to the entered route. No hop is silent and the output never jumps; when
+    /// the latencies differ the timeline moves by the difference, under the cross-fade.
+    /// Changing again during the warm-up restarts it (or cancels it, back to the route heard).
+    /// Before any audio (fresh filter, after a reset) the new route is entered directly.
     fn neural_hop(&mut self, input: &AudioFrame) -> Result<AudioFrame, String> {
         let route = self.route();
-        if route == self.last_route {
-            self.last_route_live = true;
-            return self.run_route(route, input);
+        if route != self.last_route {
+            let previous = self.last_route;
+            self.last_route = route;
+            if self.last_route_live {
+                let from = self.transition.map_or(previous, |t| t.from);
+                if from == route {
+                    // Back to the route still heard: it never stopped, nothing to warm up.
+                    self.transition = None;
+                } else {
+                    self.reset_route(route)?;
+                    self.transition = Some(Transition {
+                        from,
+                        warm_left: warmup_hops(route),
+                    });
+                }
+            } else {
+                self.transition = None;
+                self.reset_route(route)?;
+            }
         }
-        let previous = self.last_route;
-        let live = self.last_route_live;
-        self.last_route = route;
         self.last_route_live = true;
-        self.reset_route(route)?;
-        let entered = self.run_route(route, input)?;
-        if !live {
-            return Ok(entered);
-        }
-        let Ok(left) = self.run_route(previous, input) else {
+        let Some(transition) = self.transition else {
+            return self.run_route(route, input);
+        };
+        let mut entered = self.run_route(route, input)?;
+        let Ok(left) = self.run_route(transition.from, input) else {
+            self.transition = None;
             return Ok(entered);
         };
-        #[allow(clippy::cast_precision_loss)]
-        let n = entered.len() as f32;
-        let mut out = entered;
-        for (i, (o, l)) in out.iter_mut().zip(left.iter()).enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let w = (i as f32 + 0.5) / n;
-            *o = w.mul_add(*o, (1.0 - w) * *l);
+        if transition.warm_left > 0 {
+            self.transition = Some(Transition {
+                warm_left: transition.warm_left - 1,
+                ..transition
+            });
+            return Ok(left);
         }
-        Ok(out)
+        self.transition = None;
+        let equal_power = route_latency(transition.from) != route_latency(route);
+        crossfade(&left, &mut entered, equal_power);
+        Ok(entered)
     }
 
     /// Whether the v7 processes the hops now.
@@ -343,6 +428,7 @@ impl ClearcoreFilter {
             core.reset().map_err(|e| format!("{e:?}"))?;
         }
         self.last_route_live = false;
+        self.transition = None;
         let preset = self.control.preset();
         let leveler = self.control.leveler_intensity();
         let mut chain = StudioChain::new(preset);
@@ -355,12 +441,7 @@ impl ClearcoreFilter {
 
     #[must_use]
     pub fn algorithmic_latency_samples(&self) -> u32 {
-        let model = if self.route() == Route::V7 {
-            V7_LATENCY_SAMPLES
-        } else {
-            ALGORITHM_LATENCY_SAMPLES
-        };
-        model + self.chain.latency_samples()
+        route_latency(self.audible_route()) + self.chain.latency_samples()
     }
 
     #[must_use]
@@ -518,29 +599,28 @@ impl ClearcoreFilter {
     /// Reads the active profile from `ProfileStore::default_dir()` honouring `settings.json`.
     /// Returns the C codes of `clearcore_filter_reload_active_profile`.
     pub fn reload_active_profile(&mut self) -> i32 {
-        let settings = Settings::load(&default_settings_path());
-        self.reload_with(&settings)
+        self.apply_reload(&ReloadInput::read())
     }
 
-    /// [`Self::reload_active_profile`] with the settings already read: switches the noise model,
-    /// then applies the stored profile (`dfn3`: its EQ whatever `voice_isolation_enabled` says,
-    /// since the profile is optional there and never isolates).
+    /// [`Self::reload_active_profile`] with the settings already read.
     pub fn reload_with(&mut self, settings: &Settings) -> i32 {
+        self.apply_reload(&ReloadInput::read_with(settings.clone()))
+    }
+
+    /// Applies a [`ReloadInput`] read beforehand (no disk I/O here, so a caller can read it
+    /// outside the lock it shares with the audio thread): switches the noise model, then applies
+    /// the stored profile (`dfn3`: its EQ whatever `voice_isolation_enabled` says, since the
+    /// profile is optional there and never isolates).
+    pub fn apply_reload(&mut self, input: &ReloadInput) -> i32 {
         let neutral = |f: &mut Self| if f.clear_profile().is_ok() { 0 } else { -4 };
-        if self.set_noise_model(settings.noise_model).is_err() {
+        if self.set_noise_model(input.settings.noise_model).is_err() {
             return -4;
         }
-        if !settings.voice_isolation_enabled && settings.noise_model.isolates_voice() {
-            return neutral(self);
-        }
-        let Some(dir) = ProfileStore::default_dir() else {
-            return neutral(self);
-        };
-        match StoredProfile::load_secure(&dir.join(ACTIVE_PROFILE_FILE_NAME)) {
-            Err(_) => -2,
-            Ok(None) => neutral(self),
-            Ok(Some(profile)) => {
-                match self.apply_profile(&profile, settings.voice_isolation_intensity) {
+        match &input.profile {
+            ProfileRead::Skipped | ProfileRead::NoStore | ProfileRead::Absent => neutral(self),
+            ProfileRead::Invalid => -2,
+            ProfileRead::Found(profile) => {
+                match self.apply_profile(profile, input.settings.voice_isolation_intensity) {
                     Ok(ProfileOutcome::Applied) => 1,
                     Ok(ProfileOutcome::Outdated) => 0,
                     Err(_) => -4,
@@ -552,7 +632,7 @@ impl ClearcoreFilter {
     /// Diagnostics as a JSON object (see `clearcore_filter_status_json`).
     #[must_use]
     pub fn status_json(&self) -> String {
-        let route = self.route();
+        let route = self.audible_route();
         let core = match (route, &self.dfn3) {
             (Route::Dfn3, Some(core)) => core,
             _ => &self.core,
@@ -566,6 +646,7 @@ impl ClearcoreFilter {
             "noise_model": self.noise_model.as_str(),
             "v7_loaded": self.v7.is_some(),
             "dfn3_loaded": self.dfn3.is_some(),
+            "model_switching": self.transition.is_some(),
             "latency_samples": self.algorithmic_latency_samples(),
             "backend": core.engine.label(),
             "fallback_reason": core.engine.fallback_reason(),
@@ -582,6 +663,58 @@ impl ClearcoreFilter {
             },
         })
         .to_string()
+    }
+}
+
+/// What a reload found on disk for the active profile.
+#[derive(Debug)]
+enum ProfileRead {
+    /// Not read: the isolation model with `voice_isolation_enabled` off runs neutral.
+    Skipped,
+    /// No profile store directory on this system.
+    NoStore,
+    /// No `active_profile.json`.
+    Absent,
+    /// A profile file exists but failed verification (permissions, JSON, hash).
+    Invalid,
+    Found(StoredProfile),
+}
+
+/// `settings.json` and the active profile read from disk, ready for
+/// [`ClearcoreFilter::apply_reload`]. Reading touches no filter state, so it can run without
+/// the lock the helper shares with the audio thread.
+#[derive(Debug)]
+pub struct ReloadInput {
+    settings: Settings,
+    profile: ProfileRead,
+}
+
+impl ReloadInput {
+    /// Reads `settings.json` (default path) and the active profile.
+    #[must_use]
+    pub fn read() -> Self {
+        Self::read_with(Settings::load(&default_settings_path()))
+    }
+
+    /// Reads the active profile for `settings`.
+    #[must_use]
+    pub fn read_with(settings: Settings) -> Self {
+        let profile = if !settings.voice_isolation_enabled && settings.noise_model.isolates_voice()
+        {
+            ProfileRead::Skipped
+        } else {
+            match ProfileStore::default_dir() {
+                None => ProfileRead::NoStore,
+                Some(dir) => {
+                    match StoredProfile::load_secure(&dir.join(ACTIVE_PROFILE_FILE_NAME)) {
+                        Err(_) => ProfileRead::Invalid,
+                        Ok(None) => ProfileRead::Absent,
+                        Ok(Some(profile)) => ProfileRead::Found(profile),
+                    }
+                }
+            }
+        };
+        Self { settings, profile }
     }
 }
 
@@ -788,6 +921,48 @@ pub unsafe extern "C" fn clearcore_filter_reload_active_profile(
         return -1;
     }
     unsafe { &mut *filter }.reload_active_profile()
+}
+
+/// Opaque result of `clearcore_filter_reload_prepare`.
+pub struct ClearcoreReload(ReloadInput);
+
+/// First half of `clearcore_filter_reload_active_profile`: reads `settings.json` and the
+/// active profile (disk I/O, JSON, integrity check) without touching any filter, so the caller
+/// can do it outside the lock it shares with the audio thread. Never NULL. Free the result with
+/// `clearcore_filter_reload_free` (or hand it to `clearcore_filter_reload_apply` and then free).
+#[unsafe(no_mangle)]
+pub extern "C" fn clearcore_filter_reload_prepare() -> *mut ClearcoreReload {
+    Box::into_raw(Box::new(ClearcoreReload(ReloadInput::read())))
+}
+
+/// Second half: applies a prepared reload (noise model switch + profile), in memory only.
+/// Same return codes as `clearcore_filter_reload_active_profile`; `-1` for a NULL argument.
+/// `reload` stays owned by the caller.
+///
+/// # Safety
+/// `filter` from `clearcore_filter_create`, `reload` from `clearcore_filter_reload_prepare`
+/// (or NULL). Not concurrently with `clearcore_filter_process` on the same handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn clearcore_filter_reload_apply(
+    filter: *mut ClearcoreFilter,
+    reload: *const ClearcoreReload,
+) -> i32 {
+    if filter.is_null() || reload.is_null() {
+        return -1;
+    }
+    let input = unsafe { &(*reload).0 };
+    unsafe { &mut *filter }.apply_reload(input)
+}
+
+/// Frees a prepared reload.
+///
+/// # Safety
+/// `reload` from `clearcore_filter_reload_prepare` or NULL, freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn clearcore_filter_reload_free(reload: *mut ClearcoreReload) {
+    if !reload.is_null() {
+        drop(unsafe { Box::from_raw(reload) });
+    }
 }
 
 /// `1`: the loaded model consumes a speaker (v3 embedding or v2 `FiLM`); `-1` for NULL.
