@@ -1,15 +1,15 @@
 Package: clearcore
-Version: 0.1.0-beta.3
+Version: 0.1.0-beta.4
 Architecture: amd64
 Maintainer: João Messias Lima Pereira <jmessiaslp856@gmail.com>
 Depends: pipewire (>= 0.3.0)
 Recommends: ocl-icd-libopencl1
 Suggests: intel-opencl-icd, libze1
-Filename: pool/main/Clearcore-0.1.0-beta.3_amd64.deb
-Size: 362864344
-MD5sum: b58bfbb9822bf653f4ffc1bd0a39b2b8
-SHA1: 580466c5cccdc5e50e97f18dcf5b07223c529bee
-SHA256: 583d587c54516ef1e91d557cccc8dbb721875a653c8c441edc7cf959601826c2
+Filename: pool/main/Clearcore-0.1.0-beta.4_amd64.deb
+Size: 378925134
+MD5sum: 938c12a343ae5773372b2b18f6c434e5
+SHA1: 2f2e18cd9c7e6a1cc549518a727d9d3a7187ceb9
+SHA256: d65d105872572ce0ce898bfbf68ec26c035e992a1eb03d5a4e2a0863de87faf8
 Section: sound
 Priority: optional
 Homepage: https://github.com/joaorura/clearcore
