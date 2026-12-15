@@ -39,6 +39,26 @@ Entrada que não seja de runtime, roteada ou lado `in` de um par de estado faz o
 Os estados são realimentados por nome e só são confirmados quando todos os grafos do quadro terminaram
 sem erro.
 
+## Modelo selecionável: isolamento v7 ou DeepFilterNet3 original (beta.4)
+
+`settings.json` `noise_model` (gravado pelo daemon no IPC `SetNoiseModel`, que a UI chama no card
+"Modelo de IA"):
+
+| `noise_model` | O que roda | Perfil de voz |
+| :--- | :--- | :--- |
+| `isolation-v7` (padrão) | pDFNet3 Pro v7 com perfil v7 e intensidade > 0; senão Pro v3 full neutro (como na beta.3) | isolamento (opt-in `voice_isolation_enabled`) + EQ |
+| `dfn3` | DeepFilterNet3 original, `<models>/stateful/` (`select::resolve_dfn3`, cada grafo com SHA-256 fixado), ONNX Runtime ou OpenVINO pelo mesmo `backend` | opcional; se existir (qualquer versão, com ou sem tokens v7) define **só o EQ**, independentemente de `voice_isolation_enabled`; nunca há condicionamento de locutor |
+
+Os dois núcleos são carregados na criação do filtro (o DFN3 custa ~8 MB de grafos), então a troca é
+uma mudança de rota no próximo hop: o daemon persiste o `settings.json` e incrementa a geração do
+estado compartilhado; o helper chama `clearcore_filter_reload_active_profile` na thread principal,
+**sob `neural_filter_mutex`** (a thread de tempo real usa `trylock`: se o filtro estiver ocupado naquele
+hop, o supressor DSP cobre o hop, sem bloquear). A rota que entra começa com o estado zerado e o primeiro
+hop é cruzado linearmente (10 ms) com a rota que sai, sem degrau na saída. Sem `models/stateful/`, o
+`dfn3` cai no Pro v3 neutro com o EQ do perfil (redução de ruído, nunca isolamento) e o status traz
+`dfn3_loaded: false`. O `clearcore_filter_status_json` ganhou `noise_model` e `dfn3_loaded`; `model`
+vale `deepfilternet3` nessa rota.
+
 ## Execução por quadro (`core.rs`, `engine.rs`)
 
 - **Todos os grafos rodam em todo quadro** e todos os estados avançam (decisão de 2026-11-09, fiel ao

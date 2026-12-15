@@ -374,6 +374,28 @@ Changes active suppression mode: `"Active"`, `"Bypass"`, or `"Mute"`.
   }
   ```
 
+### `SetNoiseModel` (beta.4)
+
+Selects the neural model: `isolation-v7` (default; pDFNet3 Pro v7 voice isolation, as in beta.3) or
+`dfn3` (the original DeepFilterNet3, noise reduction only). Aliases accepted: `isolation`, `v7`,
+`pdfnet3-pro-v7`, `deepfilternet3`, `deepfilternet` (case-insensitive). The choice is persisted in
+`settings.json` (`noise_model`) and the shared-state generation is bumped so the virtual-mic filter
+switches at the next hop (cross-faded, no restart).
+
+```json
+{"version":"realtime-noise.v1","request_id":"r1","command":{"SetNoiseModel":{"model":"dfn3"}}}
+```
+
+Response (`Ok`): `success`, `noise_model`, `isolation_model_variant` (`deepfilternet3` in `dfn3`),
+`active_backend`, `is_voice_profile_active`, `persisted`. An unknown name answers `InvalidCommand`
+(`set-noise-model-resp`) and changes nothing.
+
+In `dfn3` the voice profile is optional: `SetVoiceProfile` / `BuildVoiceProfile` still store it
+(status `voice_profile_state: "stored"`) but never apply it as isolation; the filter uses it only for
+the EQ. `SetVoiceIsolation` is remembered for the v7 and has no effect while `dfn3` is selected.
+`GetStatus` adds `noise_model`, `noise_models_available`, `voice_isolation_available` and
+`voice_profile_eq_only`.
+
 ### `RestartGeneration`
 Manually resets supervisor error states, clears `TerminalSafeState`, and re-initializes engine worker pipelines.
 

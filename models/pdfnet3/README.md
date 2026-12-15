@@ -6,8 +6,9 @@ recusado com erro no log (voz neutra) e precisa de um novo cadastro.
 
 O modelo de isolamento sem perfil é o pDFNet3 Pro v3 **completo** (memória de
 locutor + cross-attention), condicionado por `speaker_embedding` [1,192] (ECAPA, L2) e `speaker_present` [1]
-(binário: 0 com intensidade 0 ou sem perfil, 1 caso contrário). O DFNet3 base (`models/stateful/`,
-`vendor/approved/`) não é distribuído e não há fallback para ele: se o arquivo faltar ou o SHA-256 não bater,
+(binário: 0 com intensidade 0 ou sem perfil, 1 caso contrário). O DFNet3 base (`models/stateful/`) é
+distribuído desde a beta.4 como o modelo **selecionável** "DeepFilterNet3 original" (`noise_model: dfn3`,
+ver `models/stateful/README.md`), nunca como fallback do isolamento: se o arquivo faltar ou o SHA-256 não bater,
 o daemon não carrega modelo nenhum e o `GetStatus` informa `isolation_model: "none"` com
 `isolation_model_error` (`MODEL_*`), e o filtro do microfone virtual não é criado.
 
