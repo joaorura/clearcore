@@ -9,6 +9,16 @@ ClearCore is a first-party, cross-platform realtime AI noise-suppression virtual
 
 ## [Unreleased]
 
+## [0.1.0-beta.5] - 2026-12-29
+
+### Fixed
+- **TensorRT compile from the app**: `trtexec` now receives an `LD_LIBRARY_PATH` with the TensorRT library directories, so it no longer fails to load `libnvinfer`.
+- The source ONNX models and the compiled engines are found through the app's shared models lookup instead of the current working directory.
+- A compile that produces no engine now reports a clear error instead of finishing silently.
+
+### Changed
+- Engines left in the old `~/.local/share/clearcore/models/tensorrt` are no longer detected; recompile them from the app.
+
 ## [0.1.0-beta.4] - 2026-12-15
 
 ### Added
