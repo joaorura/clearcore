@@ -1762,23 +1762,10 @@ function queryHardwareBackends() {
   // Probe whether TensorRT model engines are compiled locally for the current GPU
   let hasTensorRtEnginesCompiled = false;
   try {
-    const candidateEngineDirs = [
-      path.join(process.cwd(), 'models', 'stateful', 'tensorrt'),
-      path.join(process.cwd(), 'models', 'tensorrt'),
-      path.join(__dirname, '..', 'models', 'stateful', 'tensorrt'),
-      path.join(__dirname, '..', '..', '..', 'models', 'stateful', 'tensorrt'),
-      path.join(os.homedir(), '.local', 'share', 'clearcore', 'models', 'tensorrt'),
-    ];
-    for (const edir of candidateEngineDirs) {
-      if (
-        fs.existsSync(path.join(edir, 'enc.engine')) &&
-        fs.existsSync(path.join(edir, 'df_dec.engine')) &&
-        fs.existsSync(path.join(edir, 'erb_dec.engine'))
-      ) {
-        hasTensorRtEnginesCompiled = true;
-        break;
-      }
-    }
+    const trt = require('./tensorrt-compile.cjs');
+    hasTensorRtEnginesCompiled = Boolean(trt.findCompiledEnginesDir(
+      trt.statefulModelCandidates({ appDir: __dirname, resourcesPath: process.resourcesPath }),
+    ));
   } catch {}
 
   // Resolve Auto backend (Priority: NPU -> iGPU -> dGPU -> CPU fallback)

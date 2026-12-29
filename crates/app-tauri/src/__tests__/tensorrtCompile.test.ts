@@ -53,4 +53,12 @@ describe('tensorrt-compile', () => {
     expect(r.success).toBe(true);
     expect(r.engines).toEqual([path.join(dir, 'tensorrt', 'enc.engine')]);
   });
+
+  it('detects compiled engines under <stateful>/tensorrt only when all three exist', () => {
+    const cands = trt.statefulModelCandidates({ appDir: '/repo/crates/app-tauri/electron', resourcesPath: '/res', homeDir: '/h' });
+    const all = new Set(['enc', 'df_dec', 'erb_dec'].map((m) => `/res/models/stateful/tensorrt/${m}.engine`));
+    expect(trt.findCompiledEnginesDir(cands, (p: string) => all.has(p))).toBe('/res/models/stateful/tensorrt');
+    all.delete('/res/models/stateful/tensorrt/erb_dec.engine');
+    expect(trt.findCompiledEnginesDir(cands, (p: string) => all.has(p))).toBeNull();
+  });
 });

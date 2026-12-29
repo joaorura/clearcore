@@ -49,6 +49,16 @@ function findStatefulModelsDir(candidates, exists = fs.existsSync) {
   return candidates.find((d) => STATEFUL_MODELS.some((m) => exists(path.join(d, `${m}.onnx`)))) || null;
 }
 
+// Engines ficam em <models/stateful>/tensorrt (onde compileTensorrtModels grava).
+// Retorna a pasta de engines completa (enc/df_dec/erb_dec) ou null.
+function findCompiledEnginesDir(candidates, exists = fs.existsSync) {
+  for (const d of candidates) {
+    const edir = path.join(d, 'tensorrt');
+    if (STATEFUL_MODELS.every((m) => exists(path.join(edir, `${m}.engine`)))) return edir;
+  }
+  return null;
+}
+
 function summarizeStderr(err) {
   const raw = (err && (err.stderr || err.stdout)) ? String(err.stderr || err.stdout) : '';
   const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -93,5 +103,6 @@ module.exports = {
   trtexecEnv,
   statefulModelCandidates,
   findStatefulModelsDir,
+  findCompiledEnginesDir,
   compileTensorrtModels,
 };
