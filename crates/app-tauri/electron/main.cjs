@@ -2004,41 +2004,19 @@ ipcMain.handle('set_hardware_backend', async (_event, backendId) => {
 
 ipcMain.handle('compile_tensorrt_models', async () => {
   try {
-    const homeDir = os.homedir();
-    let trtexecPath = 'trtexec';
-
-    // Locate trtexec binary if not in default PATH
-    const trtCandidates = [
-      path.join(homeDir, 'opt', 'TensorRT-11.3.0.99', 'bin', 'trtexec'),
-      '/opt/tensorrt/bin/trtexec',
-      '/usr/local/tensorrt/bin/trtexec',
-      '/usr/bin/trtexec',
-    ];
-    for (const cand of trtCandidates) {
-      if (fs.existsSync(cand)) {
-        trtexecPath = cand;
-        break;
-      }
-    }
-
-    const modelsBaseDir = path.join(process.cwd(), 'models', 'stateful');
-    const outDir = path.join(modelsBaseDir, 'tensorrt');
-    if (!fs.existsSync(outDir)) {
-      fs.mkdirSync(outDir, { recursive: true });
-    }
-
+    const trt = require('./tensorrt-compile.cjs');
     const { execSync } = require('child_process');
-    const models = ['enc', 'df_dec', 'erb_dec'];
-    for (const m of models) {
-      const onnx = path.join(modelsBaseDir, `${m}.onnx`);
-      const engine = path.join(outDir, `${m}.engine`);
-      if (fs.existsSync(onnx)) {
-        console.log(`[TensorRT Compiler] Compiling ${m}.onnx -> ${m}.engine using ${trtexecPath}...`);
-        execSync(`"${trtexecPath}" --onnx="${onnx}" --saveEngine="${engine}"`, { timeout: 120000 });
-      }
+    const trtexecPath = trt.findTrtexec();
+    const modelsDir = trt.findStatefulModelsDir(
+      trt.statefulModelCandidates({ appDir: __dirname, resourcesPath: process.resourcesPath }),
+    );
+    const result = trt.compileTensorrtModels({ trtexecPath, modelsDir, exec: execSync });
+    if (result.success) {
+      console.log(`[TensorRT Compiler] Built ${result.engines.length} engine(s) in ${result.outDir} using ${trtexecPath}`);
+    } else {
+      console.error('[TensorRT Compiler] Compilation failed:', result.error);
     }
-
-    return { success: true, compiled: true };
+    return result;
   } catch (err) {
     console.error('[TensorRT Compiler] Compilation error:', err);
     return { success: false, error: err.message };
