@@ -15,7 +15,7 @@ const enrollmentIpc = require('./enrollment-ipc.cjs');
 const appLogger = require('./app-logger.cjs');
 
 // ClearCore Runtime Application Version
-const APP_VERSION = '0.1.0-beta.4';
+const APP_VERSION = '0.1.0-beta.5';
 app.setVersion(APP_VERSION);
 
 // Enforce single instance lock (in production)
@@ -1762,23 +1762,10 @@ function queryHardwareBackends() {
   // Probe whether TensorRT model engines are compiled locally for the current GPU
   let hasTensorRtEnginesCompiled = false;
   try {
-    const candidateEngineDirs = [
-      path.join(process.cwd(), 'models', 'stateful', 'tensorrt'),
-      path.join(process.cwd(), 'models', 'tensorrt'),
-      path.join(__dirname, '..', 'models', 'stateful', 'tensorrt'),
-      path.join(__dirname, '..', '..', '..', 'models', 'stateful', 'tensorrt'),
-      path.join(os.homedir(), '.local', 'share', 'clearcore', 'models', 'tensorrt'),
-    ];
-    for (const edir of candidateEngineDirs) {
-      if (
-        fs.existsSync(path.join(edir, 'enc.engine')) &&
-        fs.existsSync(path.join(edir, 'df_dec.engine')) &&
-        fs.existsSync(path.join(edir, 'erb_dec.engine'))
-      ) {
-        hasTensorRtEnginesCompiled = true;
-        break;
-      }
-    }
+    const trt = require('./tensorrt-compile.cjs');
+    hasTensorRtEnginesCompiled = Boolean(trt.findCompiledEnginesDir(
+      trt.statefulModelCandidates({ appDir: __dirname, resourcesPath: process.resourcesPath }),
+    ));
   } catch {}
 
   // Resolve Auto backend (Priority: NPU -> iGPU -> dGPU -> CPU fallback)
@@ -2004,41 +1991,19 @@ ipcMain.handle('set_hardware_backend', async (_event, backendId) => {
 
 ipcMain.handle('compile_tensorrt_models', async () => {
   try {
-    const homeDir = os.homedir();
-    let trtexecPath = 'trtexec';
-
-    // Locate trtexec binary if not in default PATH
-    const trtCandidates = [
-      path.join(homeDir, 'opt', 'TensorRT-11.3.0.99', 'bin', 'trtexec'),
-      '/opt/tensorrt/bin/trtexec',
-      '/usr/local/tensorrt/bin/trtexec',
-      '/usr/bin/trtexec',
-    ];
-    for (const cand of trtCandidates) {
-      if (fs.existsSync(cand)) {
-        trtexecPath = cand;
-        break;
-      }
-    }
-
-    const modelsBaseDir = path.join(process.cwd(), 'models', 'stateful');
-    const outDir = path.join(modelsBaseDir, 'tensorrt');
-    if (!fs.existsSync(outDir)) {
-      fs.mkdirSync(outDir, { recursive: true });
-    }
-
+    const trt = require('./tensorrt-compile.cjs');
     const { execSync } = require('child_process');
-    const models = ['enc', 'df_dec', 'erb_dec'];
-    for (const m of models) {
-      const onnx = path.join(modelsBaseDir, `${m}.onnx`);
-      const engine = path.join(outDir, `${m}.engine`);
-      if (fs.existsSync(onnx)) {
-        console.log(`[TensorRT Compiler] Compiling ${m}.onnx -> ${m}.engine using ${trtexecPath}...`);
-        execSync(`"${trtexecPath}" --onnx="${onnx}" --saveEngine="${engine}"`, { timeout: 120000 });
-      }
+    const trtexecPath = trt.findTrtexec();
+    const modelsDir = trt.findStatefulModelsDir(
+      trt.statefulModelCandidates({ appDir: __dirname, resourcesPath: process.resourcesPath }),
+    );
+    const result = trt.compileTensorrtModels({ trtexecPath, modelsDir, exec: execSync });
+    if (result.success) {
+      console.log(`[TensorRT Compiler] Built ${result.engines.length} engine(s) in ${result.outDir} using ${trtexecPath}`);
+    } else {
+      console.error('[TensorRT Compiler] Compilation failed:', result.error);
     }
-
-    return { success: true, compiled: true };
+    return result;
   } catch (err) {
     console.error('[TensorRT Compiler] Compilation error:', err);
     return { success: false, error: err.message };

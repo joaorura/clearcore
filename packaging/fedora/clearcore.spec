@@ -1,7 +1,7 @@
-%global tag_version v0.1.0-beta.4
+%global tag_version v0.1.0-beta.5
 
 Name:           clearcore
-Version:        0.1.0_beta.4
+Version:        0.1.0_beta.5
 Release:        1%{?dist}
 Summary:        Realtime AI Noise Suppression Virtual Microphone (DeepFilterNet3)
 License:        PolyForm Noncommercial 1.0.0
@@ -107,6 +107,11 @@ gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
 %changelog
+* Tue Dec 29 2026 João Rura <joaorura@users.noreply.github.com> - 0.1.0_beta.5-1
+- Beta 5: fix the TensorRT engine compile from the app: trtexec gets LD_LIBRARY_PATH,
+  models and engines are found through the app's model paths (not the cwd), and a
+  compile that produces nothing reports a clear error. Engines in the old
+  ~/.local/share/clearcore/models/tensorrt are no longer detected; recompile them.
 * Tue Dec 15 2026 João Rura <joaorura@users.noreply.github.com> - 0.1.0_beta.4-1
 - Beta 4: choose the AI model in the app ("Modelo de IA"): voice isolation v7 (pDFNet3 Pro
   v7 with voice protection, unchanged from beta 3, the default) or the original
